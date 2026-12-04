@@ -636,6 +636,12 @@ bool EditorRotation(int id, double& pitch, double& yaw, double& roll) {
     return ok;
 }
 bool EditorSetLocation(int id, double x, double y, double z) { return editor::SetLocation(id, {x, y, z}); }
+bool EditorCanRecolorMaterial(const std::string& original, const std::string& paletteMaterial) {
+    return editor::CanRecolorMaterial(original, paletteMaterial);
+}
+bool EditorRecolorPiece(int id, const std::string& original, const std::string& paletteMaterial) {
+    return editor::RecolorPiece(id, original, paletteMaterial);
+}
 bool EditorSetRotation(int id, double pitch, double yaw, double roll) { return editor::SetRotation(id, {pitch, yaw, roll}); }
 bool EditorSetOutline(int id, bool on) { return editor::SetOutline(id, on); }
 bool EditorScreenPosition(int id, float& x, float& y) {
@@ -1158,6 +1164,8 @@ void RegisterEditor() {
     Global("bool GetLocation(int, double &out, double &out, double &out)", asFUNCTION(EditorLocation));
     Global("bool GetRotation(int, double &out, double &out, double &out)", asFUNCTION(EditorRotation));
     Global("bool SetLocation(int, double, double, double)", asFUNCTION(EditorSetLocation));
+    Global("bool CanRecolorMaterial(const string &in, const string &in)", asFUNCTION(EditorCanRecolorMaterial));
+    Global("bool RecolorPiece(int, const string &in, const string &in)", asFUNCTION(EditorRecolorPiece));
     Global("bool SetRotation(int, double, double, double)", asFUNCTION(EditorSetRotation));
     Global("void ViewForward(double &out, double &out, double &out)", asFUNCTION(EditorViewForward));
     Global("bool ScreenPosition(int, float &out, float &out)", asFUNCTION(EditorScreenPosition));

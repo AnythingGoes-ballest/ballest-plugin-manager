@@ -517,6 +517,69 @@ bool SetLocation(int id, const Vec3& location) {
     return a && eng::Call(a, "K2_SetActorLocation", location, uint8_t{0}).Invoked();
 }
 
+static Obj CompatiblePaletteMaterial(const std::string& original, const std::string& paletteMaterial) {
+    constexpr char palette[] = "/Game/Art/Materials/Environment/Materials/Instances_2/MI_Env_";
+    if (!original.starts_with("/Game/Art/") || original.size() > 200 ||
+        !paletteMaterial.starts_with(palette) || paletteMaterial.size() > 160) return nullptr;
+    Obj source = cosmetics::LoadAsset(eng::Widen(original));
+    Obj material = cosmetics::LoadAsset(eng::Widen(paletteMaterial));
+    if (!eng::IsA(source, eng::FindClass("MaterialInterface")) ||
+        !eng::IsA(material, eng::FindClass("MaterialInstanceConstant"))) return nullptr;
+    const auto sourcePhysics = eng::Call(source, "GetPhysicalMaterial");
+    const auto targetPhysics = eng::Call(material, "GetPhysicalMaterial");
+    const auto sourceMask = eng::Call(source, "GetPhysicalMaterialMask");
+    const auto targetMask = eng::Call(material, "GetPhysicalMaterialMask");
+    if (!sourcePhysics.Invoked() || !targetPhysics.Invoked() || !sourceMask.Invoked() || !targetMask.Invoked() ||
+        sourcePhysics.ReturnObj() != targetPhysics.ReturnObj() || sourceMask.ReturnObj() || targetMask.ReturnObj())
+        return nullptr;
+    return material;
+}
+
+bool CanRecolorMaterial(const std::string& original, const std::string& paletteMaterial) {
+    return CompatiblePaletteMaterial(original, paletteMaterial) != nullptr;
+}
+
+bool RecolorPiece(int id, const std::string& original, const std::string& paletteMaterial) {
+    Obj actor = Resolve(id);
+    if (!actor || gNetworked) return false;
+    Obj material = CompatiblePaletteMaterial(original, paletteMaterial);
+    if (!material) return false;
+
+    Obj statics = eng::FindCdo("SKGMLEStatics");
+    const wchar_t tag[] = L"SKGMapEditor";
+    const uint64_t name = eng::Call(eng::FindCdo("KismetStringLibrary"), "Conv_StringToName",
+                                   eng::FString{tag, 13, 13}).ReturnAs<uint64_t>();
+    if (!name || !statics) return false;
+    Obj mesh = eng::Call(statics, "FindPreferredMeshComponent", actor, name).ReturnObj();
+    if (!mesh || !eng::Call(mesh, "ComponentHasTag", name).ReturnBool()) return false;
+    const int count = eng::Call(mesh, "GetNumMaterials").ReturnAs<int32_t>();
+    if (count < 1 || count > 64) return false;
+
+    // SKGMLEMeshComponent and SKGMLEMaterial are the editor's visual material data.
+    // Only include the matching slots; leave surface assignments and all other slots alone.
+    struct Material { Obj asset; int32_t index; };
+    std::vector<Material> slots;
+    for (int32_t i = 0; i < count; ++i) {
+        Obj current = eng::Call(mesh, "GetMaterial", i).ReturnObj();
+        if (current && eng::PathOf(current) == original) slots.push_back({material, i});
+    }
+    if (slots.empty()) return false;
+    const int32_t n = static_cast<int32_t>(slots.size());
+    struct MeshMaterial {
+        Obj mesh;
+        uint64_t tag;
+        Material* materials;
+        int32_t count, capacity;
+        eng::FString meshPath{};
+        uint8_t materialPaths[16]{};
+    } data{mesh, name, slots.data(), n, n};
+    static_assert(sizeof(Material) == 16 && sizeof(MeshMaterial) == 64);
+    if (!eng::Call(statics, "ApplyMaterial", data).Invoked()) return false;
+    for (const Material& slot : slots)
+        if (eng::Call(mesh, "GetMaterial", slot.index).ReturnObj() != material) return false;
+    return true;
+}
+
 bool SetRotation(int id, const Rot& rotation) {
     Obj a = Resolve(id);
     if (a && gNetworked) {

@@ -38,6 +38,8 @@ std::vector<int> Placed();              // pieces placed from the palette this f
 bool Location(int id, Vec3* out);
 bool Rotation(int id, Rot* out);
 bool SetLocation(int id, const Vec3& location);
+bool CanRecolorMaterial(const std::string& original, const std::string& paletteMaterial);
+bool RecolorPiece(int id, const std::string& original, const std::string& paletteMaterial);
 bool SetRotation(int id, const Rot& rotation);
 bool Scale(int id, Vec3* out);
 // New pieces, made the way the editor pastes (one Server_SpawnActorPaste: one step of its undo history). Each class

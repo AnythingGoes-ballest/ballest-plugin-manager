@@ -3105,6 +3105,28 @@ void RegisterEditor()
                            Is(!Editor::Typing(), "Editor::Typing true with no text box focused"), Is(Editor::Placed().length() == 0, "Editor::Placed not empty with nothing placed")};
         return All(c);
     });
+    Add("editor", "Editor compatible native palette materials", "Editor::CanRecolorMaterial,Editor::RecolorPiece", function() {
+        string original = "/Game/Art/Materials/Environment/Materials/M_BaseSurface_Metal.M_BaseSurface_Metal";
+        string red = "/Game/Art/Materials/Environment/Materials/Instances_2/MI_Env_Red_Smooth.MI_Env_Red_Smooth";
+        string blue = "/Game/Art/Materials/Environment/Materials/Instances_2/MI_Env_Blue_Smooth.MI_Env_Blue_Smooth";
+        if (!Editor::CanRecolorMaterial(original, red) || Editor::CanRecolorMaterial(original, "/Game/NoSuch"))
+            return "Unexpected material compatibility";
+        double x, y, z;
+        if (!Editor::GetLocation(piece, x, y, z)) return "Missing fixture piece";
+        array<string> classes = {"/Game/LevelEditor/PackageAssets/MultiplayerLevelEditor/ExampleObjects/BallestPieces/BP_Track_Short1.BP_Track_Short1_C"};
+        array<double> transform = {x, y, z + 6000, 0, 0, 0, 1, 1, 1};
+        array<int>@ added = Editor::SpawnPieces(classes, transform);
+        if (added.length() != 1) return "Could not paste the test piece";
+        int id = added[0];
+        bool unknown = Editor::RecolorPiece(-1, original, red);
+        bool first = Editor::RecolorPiece(id, original, red);
+        bool missing = Editor::RecolorPiece(id, original, blue);
+        bool second = Editor::RecolorPiece(id, red, blue);
+        array<string> noClasses;
+        array<double> noTransforms;
+        Editor::ReplacePieces(added, noClasses, noTransforms);
+        return Is(!unknown && first && !missing && second, "Expected only matching slots on an existing piece to change");
+    });
     Add("editor", "Editor move and turn a piece", "Editor::GetLocation,Editor::SetLocation,Editor::GetRotation,Editor::SetRotation", function() {
         double x, y, z, p, w, r;
         if (!Editor::GetLocation(piece, x, y, z) || !Editor::GetRotation(piece, p, w, r))

@@ -1835,6 +1835,25 @@ editor, is refused.
 Editor::SetLocation(id, x + 100, y, z);    // 100 units along X
 Editor::Select(Editor::Selection());
 
+== Editor::CanRecolorMaterial
+Checks whether a built-in editor palette material can replace another built-in visual material. Both must expose the
+same physical material and neither may use a physical material mask. This check also works when assembling a local
+map's material references before loading the map. It does not change any object.
+--
+string original = "/Game/Art/Materials/Environment/Materials/M_BaseSurface_Metal.M_BaseSurface_Metal";
+string red = "/Game/Art/Materials/Environment/Materials/Instances_2/MI_Env_Red_Smooth.MI_Env_Red_Smooth";
+bool compatible = Editor::CanRecolorMaterial(original, red);
+
+== Editor::RecolorPiece
+Applies a compatible built-in palette material to the matching slots of the piece's native editor mesh. This changes
+its appearance only. The piece must exist in the local editor and the original material must still be assigned to at
+least one slot. Returns false outside the editor, in a test run or in a networked editor. Plugins that build temporary
+maps can use the same material paths when writing the map file.
+--
+string original = "/Game/Art/Materials/Environment/Materials/M_BaseSurface_Metal.M_BaseSurface_Metal";
+string red = "/Game/Art/Materials/Environment/Materials/Instances_2/MI_Env_Red_Smooth.MI_Env_Red_Smooth";
+bool changed = Editor::RecolorPiece(id, original, red);
+
 == Editor::SetRotation
 Rotates a piece to an absolute rotation in degrees: pitch, yaw, roll.
 --
