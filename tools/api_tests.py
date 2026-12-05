@@ -112,6 +112,8 @@ def main():
     ap.add_argument("--coverage", action="store_true", help="only check (offline) that every documented API has a test")
     ap.add_argument("--slot", type=int, default=0, choices=range(0, 10), help="run in sandboxed test copy N (1-9)")
     ap.add_argument("--host", default=None, help="with --slot: a host build of its own for the copy (test_instance.py start --host)")
+    ap.add_argument("--window", action="store_true", help="with --slot: give the copy a window (default: headless; only when asked)")
+    ap.add_argument("--full", action="store_true", help="with --slot: the full renderer and sound (default: lite; only when asked)")
     args = ap.parse_args()
     if args.coverage:
         coverage()
@@ -151,6 +153,8 @@ def main():
     (DATA / "off.txt").write_text("\n".join(sorted(others)) + "\n", encoding="utf-8")
     shutil.rmtree(PLUGINS / ID, ignore_errors=True)
     shutil.copytree(SOURCE, PLUGINS / ID)
+    if SLOT and not args.full:  # a lite slot runs -nosound: the plugin skips the checks that need a sound device
+        (PLUGINS / ID / "nosound.txt").write_text("lite slot (-nosound)", encoding="utf-8")
     (DATA / "storage").mkdir(exist_ok=True)
     (DATA / "storage" / f"{ID}.txt").write_text(f"setting.Phases={args.phases}\nsetting.EditorMap={args.editor_map}\nsetting.Track={args.track}\nsetting.Workshop={args.workshop}\n",
                                                 encoding="utf-8")
@@ -160,8 +164,8 @@ def main():
     started = time.time()
     print(f"launching the game with {ID} (other plugins off: {', '.join(others) or 'none'})")
     if SLOT:
-        # (a window and the full renderer: the suite checks window and rendering APIs, measured that way)
-        if test_instance.start(SLOT, [], None, False, 180, host=args.host, window=True, full=True) != 0:
+        # Headless and lite like every slot, unless --window / --full are asked for.
+        if test_instance.start(SLOT, [], None, False, 180, host=args.host, window=args.window, full=args.full) != 0:
             sys.exit(f"slot {SLOT} didn't start sandboxed")
     else:
         os.startfile("steam://rungameid/3339810")
