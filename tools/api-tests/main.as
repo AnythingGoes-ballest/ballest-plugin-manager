@@ -1074,6 +1074,37 @@ void RegisterUi()
         uButton.SetFont("");
         return All(c);
     });
+    Add("ui", "UI icon button picture fill and inset", "Button.SetIconFill,Button.SetIconInset", function() {
+        if (win is null)
+            return "no window (the widget test failed)";
+        if (step == 0)
+        {
+            uIcon.icon = Plugins::Folder() + "test.png";
+            uIcon.SetSize(48, 30);
+            uIcon.SetIconFill(true);
+            uIcon.SetIconInset(3);
+            t0 = Host::Time();
+            step = 1;
+            return WAIT;
+        }
+        if (step == 1)
+        {
+            if (Elapsed() < 1)
+                return WAIT;
+            Console::Run("state");
+            step = 2;
+            return WAIT;
+        }
+        string line = ScreenState();
+        if (line == "")
+            return WAIT;
+        array<string> c = {Is(line.findFirst("window=shown") >= 0, "Button.SetIconFill/SetIconInset: the window is not on screen after the rebuild")};
+        uIcon.SetIconFill(false);
+        uIcon.SetIconInset(0);
+        uIcon.SetSize(40, 40);
+        uIcon.icon = "play";
+        return All(c);
+    });
     Add("ui", "UI text", "Text.text,Text.SetColor,Text.size,Text.SetWidth,Text.SetWrap,Text.SetAlign,Text.visible,Text.SetPosition,Rect.SetRect,Rect.SetColor,Rect.visible", function() {
         if (win is null)
             return "no window (the widget test failed)";
@@ -3086,6 +3117,7 @@ void RegisterWorkshop()
 
 // --- editor ---------------------------------------------------------------------------------------------------------------------
 int piece = -1;
+array<int> uGroupPieces;         // the group test's pieces
 int choice = -1;
 
 void RegisterEditor()
@@ -3230,6 +3262,145 @@ void RegisterEditor()
         Editor::Select(none);
         array<string> c = {Near(Editor::HistoryMoves(), id3 + 2, "Editor::HistoryMoves after Editor::Redo"),
                            Is(int(Editor::Pieces().length()) == id2, "Editor::Redo: " + Editor::Pieces().length() + " pieces, want " + id2)};
+        return All(c);
+    });
+    Add("editor", "Editor material library", "Editor::PaletteMaterials,Editor::GreyTexture", function() {
+        array<string>@ lines = Editor::PaletteMaterials();
+        if (lines.length() == 0)
+            return "Editor::PaletteMaterials empty in the editor";
+        string surface = "";
+        bool shaped = true;
+        for (uint i = 0; i < lines.length(); i++)
+        {
+            array<string>@ f = lines[i].split("|");
+            shaped = shaped && f.length() == 8 && f[1].findFirst("/Game/") == 0;
+            if (surface == "" && f.length() >= 7 && f[6] != "")
+                surface = f[6].findFirst("bump:") == 0 ? f[6].substr(5) : f[6];
+        }
+        if (surface == "")
+            return "Editor::PaletteMaterials: no material names a texture";
+        string grey = Editor::GreyTexture(surface);
+        array<string> c = {Is(shaped, "Editor::PaletteMaterials: a line isn't category|path|r|g|b|preview|surface|bumps with a /Game/ path"),
+                           Is(grey.findFirst(".bmp") > 0, "Editor::GreyTexture made no picture of " + surface),
+                           Is(Editor::GreyTexture("/Game/NoSuch/T_NoSuch.T_NoSuch") == "", "Editor::GreyTexture of a missing texture not empty")};
+        return All(c);
+    });
+    Add("editor", "Editor undo step with placed and painted pieces", "Editor::BeginUndoStep,Editor::EndUndoStep,Editor::PlacePieces,Editor::SetMaterial,Editor::GetMaterial", function() {
+        const string cube = "/Game/LevelEditor/PackageAssets/MultiplayerLevelEditor/ExampleObjects/BallestPieces/BP_Prim_Cube.BP_Prim_Cube_C";
+        const string red = "/Game/Art/Materials/Environment/Materials/Instances_2/MI_Env_Red_Smooth.MI_Env_Red_Smooth";
+        const string blue = "/Game/Art/Materials/Environment/Materials/Instances_2/MI_Env_Blue_Smooth.MI_Env_Blue_Smooth";
+        if (step == 0)
+        {
+            double x, y, z;
+            Editor::GetLocation(piece, x, y, z);
+            id2 = Editor::Pieces().length();
+            if (!Editor::BeginUndoStep("api test"))
+                return "Editor::BeginUndoStep false in the editor";
+            array<string> classes = {cube, cube};
+            array<double> transforms = {x, y, z + 7000, 0, 0, 0, 1, 1, 1, x + 1500, y, z + 7000, 0, 45, 0, 1, 2, 1};
+            array<string> materials = {red, ""};
+            array<int>@ made = Editor::PlacePieces(classes, transforms, materials);
+            if (made.length() == 2)
+                Editor::SetMaterial(made[1], blue);
+            Editor::EndUndoStep();
+            if (made.length() != 2 || made[0] < 0 || made[1] < 0)
+                return "Editor::PlacePieces placed " + made.length() + " of 2";
+            id1 = made[0];
+            id3 = made[1];
+            t0 = Host::Time();
+            step = 1;
+            return WAIT;
+        }
+        if (step == 1)
+        {
+            if (Elapsed() < 1)
+                return WAIT;
+            double sx, sy, sz, pitch, yaw, roll;
+            Editor::GetScale(id3, sx, sy, sz);
+            Editor::GetRotation(id3, pitch, yaw, roll);
+            string first = Editor::GetMaterial(id1), second = Editor::GetMaterial(id3);
+            array<string> c = {Is(first == "MI_Env_Red_Smooth", "Editor::PlacePieces/GetMaterial: the first piece shows '" + first + "', want MI_Env_Red_Smooth"),
+                               Is(second == "MI_Env_Blue_Smooth", "Editor::SetMaterial/GetMaterial: the second piece shows '" + second + "', want MI_Env_Blue_Smooth"),
+                               Near(sy, 2, "Editor::PlacePieces: the second piece's scale y", 0.001),
+                               Near(yaw, 45, "Editor::PlacePieces: the second piece's yaw", 0.01)};
+            string result = All(c);
+            if (result != "")
+                return result;
+            Editor::Undo();                 // the whole step in one undo
+            t0 = Host::Time();
+            step = 2;
+            return WAIT;
+        }
+        if (step == 2)
+        {
+            if (Elapsed() < 1)
+                return WAIT;
+            if (int(Editor::Pieces().length()) != id2)
+                return "Editor::BeginUndoStep: one Editor::Undo left " + Editor::Pieces().length() + " pieces, want " + id2;
+            Editor::Redo();
+            t0 = Host::Time();
+            step = 3;
+            return WAIT;
+        }
+        if (step == 3)
+        {
+            if (Elapsed() < 1)
+                return WAIT;
+            if (int(Editor::Pieces().length()) != id2 + 2)
+                return "Editor::BeginUndoStep: one Editor::Redo gave " + Editor::Pieces().length() + " pieces, want " + (id2 + 2);
+            Editor::Undo();                 // the map as it was
+            t0 = Host::Time();
+            step = 4;
+            return WAIT;
+        }
+        if (Elapsed() < 1)
+            return WAIT;
+        return Is(int(Editor::Pieces().length()) == id2, "Editor::Undo after the redo left " + Editor::Pieces().length() + " pieces, want " + id2);
+    });
+    Add("editor", "Editor groups", "Editor::GroupSelection,Editor::NameSelectionGroup,Editor::SelectionGroupName", function() {
+        const string cube = "/Game/LevelEditor/PackageAssets/MultiplayerLevelEditor/ExampleObjects/BallestPieces/BP_Prim_Cube.BP_Prim_Cube_C";
+        if (step == 0)
+        {
+            double x, y, z;
+            Editor::GetLocation(piece, x, y, z);
+            // two placed as a named group, two more on their own (grouped below through the selection)
+            array<string> classes = {cube, cube};
+            array<double> together = {x, y, z + 9000, 0, 0, 0, 1, 1, 1, x + 1500, y, z + 9000, 0, 0, 0, 1, 1, 1};
+            array<double> apart = {x, y + 1500, z + 9000, 0, 0, 0, 1, 1, 1, x + 1500, y + 1500, z + 9000, 0, 0, 0, 1, 1, 1};
+            array<string> none;
+            array<int>@ grouped = Editor::PlacePieces(classes, together, none, "api group");
+            array<int>@ loose = Editor::PlacePieces(classes, apart, none);
+            if (grouped.length() != 2 || loose.length() != 2)
+                return "Editor::PlacePieces placed " + (grouped.length() + loose.length()) + " of 4";
+            array<int> all = {grouped[0], grouped[1], loose[0], loose[1]};
+            uGroupPieces = all;
+            t0 = Host::Time();
+            step = 1;
+            return WAIT;
+        }
+        if (Elapsed() < 1)
+            return WAIT;
+        array<int> grouped = {uGroupPieces[0], uGroupPieces[1], uGroupPieces[2], uGroupPieces[3]};
+        array<int> one = {uGroupPieces[0]};
+        Editor::Select(one);
+        string placedName = Editor::SelectionGroupName();
+        bool renamed = Editor::NameSelectionGroup("api group renamed");
+        string renamedName = Editor::SelectionGroupName();
+        // the two placed on their own, grouped through the selection
+        array<int> pair = {uGroupPieces[2], uGroupPieces[3]};
+        Editor::Select(pair);
+        bool groupedAgain = Editor::GroupSelection("api pair");
+        string pairName = Editor::SelectionGroupName();
+        array<int> nothing;
+        Editor::Select(nothing);
+        string noneName = Editor::SelectionGroupName();
+        array<string> noClasses;
+        array<double> noTransforms;
+        Editor::ReplacePieces(grouped, noClasses, noTransforms);
+        array<string> c = {Is(placedName == "api group", "Editor::PlacePieces with a group / SelectionGroupName: '" + placedName + "', want 'api group'"),
+                           Is(renamed && renamedName == "api group renamed", "Editor::NameSelectionGroup: '" + renamedName + "'"),
+                           Is(groupedAgain && pairName == "api pair", "Editor::GroupSelection: '" + pairName + "', want 'api pair'"),
+                           Is(noneName == "", "Editor::SelectionGroupName with nothing selected: '" + noneName + "'")};
         return All(c);
     });
     // Two pieces saved as a prefab through the game's own saveprefab (asked before replacing it), copied with Write,
