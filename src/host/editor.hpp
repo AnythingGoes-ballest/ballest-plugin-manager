@@ -54,8 +54,19 @@ struct Spawn {
 };
 // `remove`: pieces deleted in the same step of the history (ReplacePieces), before the new ones are made.
 std::vector<int> SpawnPieces(const std::vector<Spawn>& pieces, bool drop, const std::vector<int>& remove = {});
+std::vector<int> PlacePieces(const std::vector<Spawn>& pieces, const std::vector<std::string>& materials, const std::string& group = "");
 // The editor's own undo and redo (its handler's, as Ctrl+Z and Ctrl+Y do); false outside the editor.
 bool Undo();
+bool BeginUndoStep(const std::string& description);
+bool SetMaterial(int id, const std::string& materialPath, int slot);
+std::string SelectionGroupName();
+std::string MaterialName(int id, int slot);
+std::vector<std::string> PaletteMaterials();
+std::string GreyTexture(const std::string& texturePath, bool bumps);
+bool NameSelectionGroup(const std::string& name);
+bool GroupSelection(const std::string& name);
+void EndUndoStep();
+bool StepOpen();
 int HistoryMoves();
 // While set, every undo and redo the editor runs (Ctrl+Z / Ctrl+Y, its buttons, a plugin) is first offered to it;
 // when it returns true the editor's own step is skipped (Create Together sends a joiner's steps to the host).

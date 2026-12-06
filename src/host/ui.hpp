@@ -117,6 +117,8 @@ struct Widget {
     Color background{0.15f, 0.15f, 0.15f, 1};                               // buttons
     float buttonRadius = 0;
     float iconW = 0, iconH = 0;                                             // icon button: SetSize
+    bool iconFill = false;                                                  // icon button: SetIconFill (its picture covers it)
+    float iconInset = 0;                                                    // ... that far in from its edges (SetIconInset)
     bool backgroundSet = false;                                                 // button: rounded (SetCornerRadius)
     bool styled = false;                                                    // dropdown: SetStyle given
     Color hoverBackground{0.2f, 0.2f, 0.2f, 1}, selectedColor{1, 1, 1, 1};  // dropdown

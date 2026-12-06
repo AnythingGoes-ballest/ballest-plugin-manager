@@ -299,6 +299,14 @@ void ButtonSize(ui::Widget* w, float width, float height) {
     w->iconH = height;
     if (w->window) w->window->layoutDirty = true;
 }
+void ButtonIconFill(ui::Widget* w, bool on) {
+    w->iconFill = on;
+    if (w->window) w->window->layoutDirty = true;
+}
+void ButtonIconInset(ui::Widget* w, float inset) {
+    w->iconInset = inset < 0 ? 0 : inset;
+    if (w->window) w->window->layoutDirty = true;
+}
 void ButtonCornerRadius(ui::Widget* w, float radius) {
     w->buttonRadius = radius < 0 ? 0 : radius;
     if (w->window) w->window->layoutDirty = true;          // (its style brushes are set when it is built)
@@ -615,6 +623,59 @@ bool EditorUndo() {
     plugins::GameWork work;             // the editor's own work, not the plugin's
     return editor::Undo();
 }
+CScriptArray* EditorPlacePieces(const CScriptArray* classes, const CScriptArray* transforms, const CScriptArray* materials,
+                                const std::string& group) {
+    plugins::GameWork work;
+    std::vector<editor::Spawn> list;
+    for (asUINT k = 0; classes && transforms && k < classes->GetSize() && (k + 1) * 9 <= transforms->GetSize(); ++k) {
+        auto at = [&](asUINT i) { return *static_cast<const double*>(transforms->At(k * 9 + i)); };
+        editor::Spawn s;
+        s.classPath = *static_cast<const std::string*>(classes->At(k));
+        s.location = {at(0), at(1), at(2)};
+        s.rotation = {at(3), at(4), at(5)};
+        s.scale = {at(6), at(7), at(8)};
+        list.push_back(s);
+    }
+    std::vector<std::string> paints;
+    for (asUINT k = 0; materials && k < materials->GetSize(); ++k) paints.push_back(*static_cast<const std::string*>(materials->At(k)));
+    return IdArray(editor::PlacePieces(list, paints, group));
+}
+bool EditorSetMaterial(int id, const std::string& material, int slot) {
+    plugins::GameWork work;
+    return editor::SetMaterial(id, material, slot);
+}
+std::string EditorMaterialName(int id, int slot) { return editor::MaterialName(id, slot); }
+std::string EditorGreyTexture(const std::string& path, bool bumps) {
+    plugins::GameWork work;
+    return editor::GreyTexture(path, bumps);
+}
+CScriptArray* EditorPaletteMaterials() {
+    plugins::GameWork work;
+    const std::vector<std::string> lines = editor::PaletteMaterials();
+    CScriptArray* array = CScriptArray::Create(e->GetTypeInfoByDecl("array<string>"), static_cast<asUINT>(lines.size()));
+    for (size_t i = 0; i < lines.size(); ++i) *static_cast<std::string*>(array->At(static_cast<asUINT>(i))) = lines[i];
+    return array;
+}
+std::string EditorSelectionGroupName() {
+    plugins::GameWork work;
+    return editor::SelectionGroupName();
+}
+bool EditorNameSelectionGroup(const std::string& name) {
+    plugins::GameWork work;
+    return editor::NameSelectionGroup(name);
+}
+bool EditorGroupSelection(const std::string& name) {
+    plugins::GameWork work;
+    return editor::GroupSelection(name);
+}
+bool EditorBeginUndoStep(const std::string& description) {
+    plugins::GameWork work;
+    return editor::BeginUndoStep(description);
+}
+void EditorEndUndoStep() {
+    plugins::GameWork work;
+    editor::EndUndoStep();
+}
 bool EditorRedo() {
     plugins::GameWork work;
     return editor::Redo();
@@ -867,6 +928,8 @@ void RegisterUi() {
     Method("Button", "void SetTextColor(float, float, float, float)", asFUNCTION(ButtonTextColor));
     Method("Button", "void SetCornerRadius(float)", asFUNCTION(ButtonCornerRadius));
     Method("Button", "void SetSize(float width, float height)", asFUNCTION(ButtonSize));
+    Method("Button", "void SetIconFill(bool)", asFUNCTION(ButtonIconFill));
+    Method("Button", "void SetIconInset(float)", asFUNCTION(ButtonIconInset));
     Method("Dropdown", "void SetStyle(float r, float g, float b, float a, float hoverR, float hoverG, float hoverB, float textR, float textG, float textB, float selectedR, float selectedG, float selectedB)", asFUNCTION(DropdownStyle));
     Method("Dropdown", "bool get_hovered() property", asFUNCTION(Hovered));
     Method("Button", "void SetFont(const string &in font, const string &in typeface = \"\")", asFUNCTION(TextFont));
@@ -1177,6 +1240,18 @@ void RegisterEditor() {
     Global("bool Undo()", asFUNCTION(EditorUndo));
     Global("bool Redo()", asFUNCTION(EditorRedo));
     Global("int HistoryMoves()", asFUNCTION(editor::HistoryMoves));
+    Global("bool BeginUndoStep(const string &in description = \"\")", asFUNCTION(EditorBeginUndoStep));
+    Global("void EndUndoStep()", asFUNCTION(EditorEndUndoStep));
+    Global("array<int>@ PlacePieces(const array<string>@ classes, const array<double>@ transforms, "
+           "const array<string>@ materials = null, const string &in group = \"\")",
+           asFUNCTION(EditorPlacePieces));
+    Global("bool SetMaterial(int, const string &in, int slot = 0)", asFUNCTION(EditorSetMaterial));
+    Global("bool GroupSelection(const string &in name = \"\")", asFUNCTION(EditorGroupSelection));
+    Global("bool NameSelectionGroup(const string &in)", asFUNCTION(EditorNameSelectionGroup));
+    Global("string SelectionGroupName()", asFUNCTION(EditorSelectionGroupName));
+    Global("string GetMaterial(int, int slot = 0)", asFUNCTION(EditorMaterialName));
+    Global("array<string>@ PaletteMaterials()", asFUNCTION(EditorPaletteMaterials));
+    Global("string GreyTexture(const string &in, bool bumps = false)", asFUNCTION(EditorGreyTexture));
     Global("array<int>@ SpawnPieces(const array<string>@ classes, const array<double>@ transforms, bool drop = false)",
            asFUNCTION(EditorSpawnPieces));
     Global("array<int>@ ReplacePieces(const array<int>@ remove, const array<string>@ classes, const array<double>@ transforms, "

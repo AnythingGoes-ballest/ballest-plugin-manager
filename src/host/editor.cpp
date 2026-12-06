@@ -10,6 +10,7 @@
 #include <cstring>
 #include <deque>
 #include <functional>
+#include <cctype>
 #include <map>
 #include <set>
 #include <string>
@@ -43,6 +44,8 @@ std::set<int32_t> gKnown;               // AllActors slots seen last frame
 std::map<int32_t, int> gFresh;          // new pieces still being watched: frames left to reach the spawn point
 eng::Weak gKnownHandler;
 std::vector<int> gPlaced;
+int gStepDepth = 0;            // a plugin undo step: how deep, and whether it opened the history (see BeginUndoStep)
+bool gStepOpened = false;
 bool gTabCycling = false, gForceRotateContext = false;
 int gRotateMode = kRotateDefault;
 ULONGLONG gLastDetailsSearch = 0;
@@ -123,6 +126,7 @@ bool Near(const Vec3& a, const Vec3& b, double tolerance) {
 // the pieces come from SpawnActor's return value, watched below (SpawnHooked). Without that hook, new entries of
 // AllActors near the spawn point are taken, as before (this misses pieces the placing moved).
 std::vector<Obj> gSpawned;              // this frame's SpawnActor results, fresh pointers
+bool gPlacingForPlugin = false;         // PlacePieces' own SpawnActor calls: not palette placements
 void SpawnWatched();
 bool SpawnHookInstalled();
 
@@ -406,6 +410,11 @@ void EndSpawnBatch();
 }  // namespace
 
 void Frame() {
+    if (gStepDepth > 0) {
+        hostlog::Warn("editor: a plugin left an undo step open; closed at the next frame");
+        gStepDepth = 1;
+        EndUndoStep();
+    }
     Obj pawn = Pawn();
     gHandler = eng::MakeWeak(pawn ? eng::ReadObj(pawn, "SKGMLEHandler") : nullptr);
     if (Handler()) gLastHandler = gHandler;
@@ -466,7 +475,7 @@ bool Rotation(int id, Rot* out) {
 bool gNetworked = false;
 void SetNetworked(bool on) { gNetworked = on; }
 bool Networked() { return gNetworked; }
-bool SetTransformThroughEditor(Obj actor, const Vec3& at, const Rot& turn) {
+bool SetTransformThroughEditor(Obj actor, const Vec3& at, const Rot& turn, const Vec3* withScale = nullptr) {
     Obj handler = Handler();
     if (!handler || !actor) return false;
     struct ItemTransform {                                          // FSKGMLEItemTransform (0x70 bytes): actor, transform at 0x10
@@ -475,7 +484,7 @@ bool SetTransformThroughEditor(Obj actor, const Vec3& at, const Rot& turn) {
         uint8_t transform[96];
     };
     static_assert(sizeof(ItemTransform) == 0x70, "FSKGMLEItemTransform is 0x70 bytes");
-    const Vec3 scale = eng::Call(actor, "GetActorScale3D").ReturnAs<Vec3>();
+    const Vec3 scale = withScale ? *withScale : eng::Call(actor, "GetActorScale3D").ReturnAs<Vec3>();
     ItemTransform item{};
     item.actor = actor;
     const eng::Params made = eng::Call(eng::FindCdo("KismetMathLibrary"), "MakeTransform", at, turn, scale);
@@ -506,13 +515,29 @@ Asked& AskedFor(Obj a) {
     asked.at = now;
     return asked;
 }
+// A move inside a plugin's undo step, recorded the way the editor records an edit: a snapshot of the piece before
+// (BeginPropertyEdit) and after (CommitPropertyEdit). Server_SetActorTransforms alone moves it but isn't undone
+// (measured: an undone "add floor" left the moved floors where they went).
+bool MoveRecorded(Obj a, const Vec3& at, const Rot& turn) {
+    Obj handler = Handler();
+    if (gStepDepth == 0 || !handler) return SetTransformThroughEditor(a, at, turn);
+    static eng::Params text = eng::MakeText("Move pieces");
+    size_t size = 0;
+    const uint8_t* description = text.Return(&size);
+    eng::Params begin(eng::FunctionOn(handler, "BeginPropertyEdit"));
+    const bool began = description && begin.Set("Target", &a, sizeof a) && begin.Set("Description", description, size) &&
+                       eng::Invoke(handler, begin);
+    const bool moved = SetTransformThroughEditor(a, at, turn);
+    if (began) eng::Call(handler, "CommitPropertyEdit", a);
+    return moved;
+}
 bool SetLocation(int id, const Vec3& location) {
     Obj a = Resolve(id);
-    if (a && gNetworked) {
+    if (a && (gNetworked || gStepDepth > 0)) {
         Asked& asked = AskedFor(a);
         asked.location = location;
         asked.hasLocation = true;
-        return SetTransformThroughEditor(a, location, asked.hasRotation ? asked.rotation : eng::Call(a, "K2_GetActorRotation").ReturnAs<Rot>());
+        return MoveRecorded(a, location, asked.hasRotation ? asked.rotation : eng::Call(a, "K2_GetActorRotation").ReturnAs<Rot>());
     }
     return a && eng::Call(a, "K2_SetActorLocation", location, uint8_t{0}).Invoked();
 }
@@ -582,16 +607,46 @@ bool RecolorPiece(int id, const std::string& original, const std::string& palett
 
 bool SetRotation(int id, const Rot& rotation) {
     Obj a = Resolve(id);
-    if (a && gNetworked) {
+    if (a && (gNetworked || gStepDepth > 0)) {
         Asked& asked = AskedFor(a);
         asked.rotation = rotation;
         asked.hasRotation = true;
-        return SetTransformThroughEditor(a, asked.hasLocation ? asked.location : eng::Call(a, "K2_GetActorLocation").ReturnAs<Vec3>(), rotation);
+        return MoveRecorded(a, asked.hasLocation ? asked.location : eng::Call(a, "K2_GetActorLocation").ReturnAs<Vec3>(), rotation);
     }
     return a && eng::Call(a, "K2_SetActorRotation", rotation, uint8_t{0}).Invoked();
 }
 
 bool Undo() { return Handler() && eng::Call(Handler(), "Undo").Invoked(); }
+
+// A plugin change as ONE step of the editor's undo history: everything recorded between BeginUndoStep and
+// EndUndoStep (pieces spawned, prefabs, deletes, moves made with SetLocation / SetRotation / RotatePieces) is one
+// Ctrl+Z. The editor's own operations open their step with BeginHistoryIfNone, so they fold into the open one.
+// Nested calls share the outermost step. A step still open when the next frame starts is closed then.
+
+bool RefusedForJoiner(const char* what);
+bool StepOpen() { return gStepDepth > 0; }
+bool BeginUndoStep(const std::string& description) {
+    if (RefusedForJoiner("an undo step from a plugin")) return false;
+    Obj handler = Handler();
+    if (!handler) return false;
+    if (gStepDepth > 0) {
+        ++gStepDepth;
+        return true;
+    }
+    const eng::Params text = eng::MakeText(description.empty() ? "Plugin change" : description);
+    size_t textSize = 0;
+    const uint8_t* bytes = text.Return(&textSize);
+    eng::Params begin(eng::FunctionOn(handler, "BeginHistoryIfNone"));
+    if (!bytes || !begin.Set("Description", bytes, textSize) || !eng::Invoke(handler, begin)) return false;
+    gStepOpened = begin.ReturnBool();
+    gStepDepth = 1;
+    return true;
+}
+void EndUndoStep() {
+    if (gStepDepth == 0 || --gStepDepth > 0) return;
+    if (gStepOpened && Handler()) eng::Call(Handler(), "EndHistoryIfOpened", uint8_t{1});
+    gStepOpened = false;
+}
 eng::Obj OwnHandler() { return Handler(); }
 uintptr_t UndoOriginalRva(bool redo);
 void SetHistoryRedirect(std::function<bool(bool redo)> redirect) { gHistoryRedirect = std::move(redirect); }
@@ -709,6 +764,7 @@ TransformBytes MakeTransform(const Vec3& at, const Rot& turn, const Vec3& scale)
     return t;
 }
 
+
 Obj PieceClass(const std::string& path) {
     static std::map<std::string, eng::Weak> classes;
     if (Obj cached = eng::Get(classes[path])) return cached;
@@ -746,6 +802,548 @@ void MoveDrops() {
     }
 }
 }  // namespace
+
+// A piece's material, the way the Details panel sets it: the game's own description of the piece's meshes
+// (SKGMLEStatics GetMeshComponentData) with one slot's material swapped, handed to the handler's Server_ApplyMaterial
+// (recorded in the editor's history, so inside an undo step it is part of that step).
+//   SKGMLEMeshComponent (0x40): MeshComponent 0x00, MeshComponentTag 0x08, Materials 0x10 (SKGMLEMaterial: Material,
+//   MaterialIndex; 0x10 each), MeshAssetPath 0x20, MaterialAssetPaths 0x30.
+bool SetMaterialOn(Obj actor, const std::string& materialPath, int slot);
+bool SetMaterial(int id, const std::string& materialPath, int slot) {
+    if (RefusedForJoiner("setting a material from a plugin")) return false;
+    return SetMaterialOn(Resolve(id), materialPath, slot);
+}
+// (by the actor: pieces placed a moment ago aren't listed in the handler's AllActors yet, so Resolve misses them)
+bool SetMaterialOn(Obj actor, const std::string& materialPath, int slot) {
+    Obj handler = Handler();
+    if (!handler || !actor || slot < 0 || slot > 63) return false;
+    Obj material = cosmetics::LoadAsset(eng::Widen(materialPath));
+    if (!material) {
+        hostlog::Warn("editor: SetMaterial: no material " + materialPath);
+        return false;
+    }
+    struct Array {
+        uint8_t* data;
+        int32_t num, max;
+    };
+    Obj statics = eng::FindCdo("SKGMLEStatics");
+    const eng::Params meshes = eng::Call(statics, "GetMeshComponentData", actor);
+    size_t size = 0;
+    const uint8_t* r = meshes.Return(&size);
+    Array list{};
+    if (r && size == sizeof list) std::memcpy(&list, r, sizeof list);
+    uint8_t component[0x40] = {};
+    if (list.num >= 1 && list.data) {
+        std::memcpy(component, list.data, sizeof component);       // the first mesh (a primitive has one)
+    } else {
+        // no description from the game: the piece's preferred mesh, by hand
+        const uint64_t none = 0;                                    // FName None
+        Obj mesh = eng::Call(statics, "FindPreferredMeshComponent", actor, none).ReturnObj();
+        std::memcpy(component, &mesh, sizeof mesh);
+    }
+    Obj meshComponent = nullptr;
+    std::memcpy(&meshComponent, component, sizeof meshComponent);
+    if (!meshComponent) {
+        hostlog::Warn("editor: SetMaterial: the piece has no mesh to paint");
+        return false;
+    }
+    struct Material {
+        Obj object;
+        int32_t index, pad;
+    };
+    static_assert(sizeof(Material) == 0x10, "SKGMLEMaterial is 0x10 bytes");
+    Array old{};
+    std::memcpy(&old, component + 0x10, sizeof old);
+    std::vector<Material> materials;
+    for (int32_t i = 0; old.data && i < old.num && i < 64; ++i) {
+        Material m{};
+        std::memcpy(&m, old.data + i * sizeof(Material), sizeof m);
+        materials.push_back(m);
+    }
+    bool found = false;
+    for (Material& m : materials)
+        if (m.index == slot) m.object = material, found = true;
+    if (!found) materials.push_back({material, slot, 0});
+    Array newMaterials{reinterpret_cast<uint8_t*>(materials.data()), static_cast<int32_t>(materials.size()),
+                       static_cast<int32_t>(materials.size())};
+    std::memcpy(component + 0x10, &newMaterials, sizeof newMaterials);
+    Array oldPaths{};
+    std::memcpy(&oldPaths, component + 0x30, sizeof oldPaths);
+    std::vector<std::wstring> texts;
+    for (int32_t i = 0; oldPaths.data && i < oldPaths.num && i < 64; ++i)
+        texts.push_back(eng::Widen(eng::ReadFString(oldPaths.data + i * sizeof(eng::FString))));
+    if (static_cast<int>(texts.size()) <= slot) texts.resize(static_cast<size_t>(slot) + 1);
+    texts[static_cast<size_t>(slot)] = eng::Widen(materialPath);
+    std::vector<eng::FString> paths;
+    for (const std::wstring& t : texts) {
+        const int32_t n = static_cast<int32_t>(t.size()) + 1;
+        paths.push_back({t.c_str(), n, n});
+    }
+    Array newPaths{reinterpret_cast<uint8_t*>(paths.data()), static_cast<int32_t>(paths.size()), static_cast<int32_t>(paths.size())};
+    std::memcpy(component + 0x30, &newPaths, sizeof newPaths);
+    // A piece paints itself from a material category and colour (BP_BaseItem ActiveBallestMaterials /
+    // ActiveMaterialColors), over any material set on its mesh, unless that slot's category is none: as a prefab
+    // item with "paint": {"categories": [null], "colors": [1]}.
+    if (Obj setActive = eng::FunctionOn(actor, "SetActiveBallestMaterial")) {
+        eng::Params p(setActive);
+        Obj noCategory = nullptr;
+        if (p.SetArg(0, int32_t{slot}) && p.SetArg(1, uint8_t{1}) && p.SetArg(2, noCategory)) eng::Invoke(actor, p);
+    }
+    eng::Params apply(eng::FunctionOn(handler, "Server_ApplyMaterial"));
+    const bool applied = apply.Set("MaterialData", component, sizeof component) && eng::Invoke(handler, apply);
+    // and the piece keeps it: its own material data (BP_BaseItem's "Map Editor Item Material", which it re-applies
+    // and which is saved), handed over the way loading a map does (OnMaterialLoaded: SKGMLEItemMaterialData, the
+    // actor then its meshes)
+    if (Obj loaded = eng::FunctionOn(actor, "OnMaterialLoaded")) {
+        struct {
+            Obj actor;
+            Array meshes;
+        } item{actor, {component, 1, 1}};
+        static_assert(sizeof item == 24, "SKGMLEItemMaterialData is 24 bytes");
+        eng::Params p(loaded);
+        if (p.SetArg(0, &item, sizeof item)) eng::Invoke(actor, p);
+    }
+    // checked: the mesh shows the material now, or it is set on the mesh directly (shown and saved, though not in
+    // the undo history)
+    if (eng::Call(meshComponent, "GetMaterial", int32_t{slot}).ReturnObj() == material) return true;
+    static int told = 0;
+    if (told++ < 3)
+        hostlog::Warn("editor: SetMaterial: Server_ApplyMaterial " + std::string(applied ? "ran" : "was refused") +
+                      " but the mesh didn't change (game description: " + std::to_string(list.num) +
+                      " mesh(es)); setting it on the mesh directly");
+    return eng::Call(meshComponent, "SetMaterial", int32_t{slot}, material).Invoked();
+}
+
+// The material a piece shows in a slot (its preferred mesh's), by the material's object name ("MI_Env_Red_Smooth"),
+// or "" if the piece or slot has none. Reading only: nothing is selected.
+std::string MaterialName(int id, int slot) {
+    Obj actor = Resolve(id);
+    if (!actor || slot < 0) return "";
+    const uint64_t none = 0;                                        // FName None: the preferred mesh
+    Obj mesh = eng::Call(eng::FindCdo("SKGMLEStatics"), "FindPreferredMeshComponent", actor, none).ReturnObj();
+    if (!mesh) return "";
+    Obj material = eng::Call(mesh, "GetMaterial", int32_t{slot}).ReturnObj();
+    return material ? eng::ObjName(material) : "";
+}
+
+// A texture a material draws with (its own texture parameters, else its parent's, else the textures it lists for
+// streaming): the one to show as its look. Normal maps (bump directions, blue-purple) only when it has nothing else:
+// a tiled material's grid is in its normal map; such a path comes as "bump:<path>". "" if it draws with no texture
+// at all (a plain colour).
+std::map<Obj, std::string> gBumpTextures;     // each material's normal map, as SurfaceTexture found it ("" if none)
+
+std::string SurfaceTexture(Obj material) {
+    static std::map<Obj, std::string> known;
+    if (auto it = known.find(material); it != known.end()) return it->second;
+    Obj systemLib = eng::FindCdo("KismetSystemLibrary");
+    auto pathOf = [&](Obj o) {
+        const eng::Params p = eng::Call(systemLib, "GetPathName", o);
+        const uint8_t* r = p.Return();
+        return r ? eng::ReadFString(r) : std::string();
+    };
+    auto isNormal = [](const std::string& name) {
+        std::string lower = name;
+        for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return lower.find("normal") != std::string::npos || lower.rfind("_n") == lower.size() - 2;
+    };
+    struct Array {
+        uint8_t* data;
+        int32_t num, max;
+    };
+    std::string found, bumps;      // bumps: a normal map, shown only when there is nothing else (the tiles' grid is one)
+    bool usesTextures = false;      // it names any texture at all (a plain colour names none)
+    Obj top = nullptr;              // its last parent (the base material)
+    for (Obj m = material; m && found.empty(); m = eng::FindProp(eng::ClassOf(m), "Parent") ? eng::ReadObj(m, "Parent") : nullptr) {
+        // TextureParameterValue: ParameterInfo (its Name first), then the texture at +0x10; 0x28 each
+        const eng::Prop params = eng::FindProp(eng::ClassOf(m), "TextureParameterValues");
+        top = m;
+        Array list{};
+        if (params && eng::ReadBytes(m, "TextureParameterValues", &list, sizeof list) && list.data && list.num > 0) usesTextures = true;
+        if (params && eng::ReadBytes(m, "TextureParameterValues", &list, sizeof list) && list.data)
+            for (int32_t i = 0; i < list.num && i < 64 && found.empty(); ++i) {
+                const uint8_t* item = list.data + static_cast<size_t>(i) * 0x28;
+                uint32_t nameIndex = 0;
+                int32_t nameNumber = 0;
+                std::memcpy(&nameIndex, item, 4);
+                std::memcpy(&nameNumber, item + 4, 4);
+                Obj texture = nullptr;
+                std::memcpy(&texture, item + 0x10, sizeof texture);
+                if (!texture) continue;
+                const std::string param = eng::Name(nameIndex, nameNumber), tex = eng::ObjName(texture);
+                if (!isNormal(param) && !isNormal(tex))
+                    found = pathOf(texture);
+                else if (bumps.empty())
+                    bumps = pathOf(texture);
+            }
+        // MaterialTextureInfo: the texture's name at +0x08; 0x10 each
+        Array streamed{};
+        if (found.empty() && eng::FindProp(eng::ClassOf(m), "TextureStreamingData") &&
+            eng::ReadBytes(m, "TextureStreamingData", &streamed, sizeof streamed) && streamed.data && (usesTextures = true))
+            for (int32_t i = 0; i < streamed.num && i < 64 && found.empty(); ++i) {
+                uint32_t nameIndex = 0;
+                int32_t nameNumber = 0;
+                std::memcpy(&nameIndex, streamed.data + static_cast<size_t>(i) * 0x10 + 8, 4);
+                std::memcpy(&nameNumber, streamed.data + static_cast<size_t>(i) * 0x10 + 12, 4);
+                std::string name = eng::Name(nameIndex, nameNumber);
+                const size_t slash = name.find_last_of("/.");
+                if (slash != std::string::npos) name = name.substr(slash + 1);
+                if (name.empty() || name == "None") continue;
+                Obj texture = eng::FindObjectByName(name);
+                if (!texture) continue;
+                if (!isNormal(name))
+                    found = pathOf(texture);
+                else if (bumps.empty())
+                    bumps = pathOf(texture);
+            }
+    }
+    // the base material's own default textures (what its instances draw with unless they name another), for a
+    // material that draws with textures at all: a tiled one's surface, whose own texture is only its bumps
+    if (found.empty() && usesTextures && top && eng::FindProp(eng::ClassOf(top), "ReferencedDefaultTextures"))
+        for (Obj texture : eng::ReadObjArray(top, "ReferencedDefaultTextures"))
+            if (texture && !isNormal(eng::ObjName(texture))) {
+                found = pathOf(texture);
+                break;
+            }
+    gBumpTextures[material] = bumps;
+    if (found.empty() && !bumps.empty()) found = "bump:" + bumps;    // marked: a plugin may prefer a real surface
+    known[material] = found;
+    return found;
+}
+
+// The editor's material library, as its Details panel offers it: each category (PDA_MaterialCategory: its name, and
+// for each of its colours a material and the colour the panel shows for it), one line per material:
+// "category|material path|r|g|b|preview|surface|bumps" (the panel's colour, linear 0 to 1; preview: its preview
+// picture, surface: a texture the material draws with, see SurfaceTexture, bumps: its normal map; any may be empty),
+// categories and colours in the library's order.
+std::vector<std::string> PaletteMaterials() {
+    std::vector<std::string> lines;
+    static eng::Weak library;
+    Obj lib = eng::Get(library);
+    if (!lib) {
+        // the library asset (not its class default), loaded with the editor's pieces
+        Obj cls = eng::FindClass("PDA_MaterialCategories_C");
+        if (cls)
+            eng::ForEachObject([&](Obj o) {
+                if (eng::ClassOf(o) != cls || eng::ObjName(o).rfind("Default__", 0) == 0) return true;
+                lib = o;
+                return false;
+            });
+        if (!lib)
+            for (Obj piece : AllActors())       // or through a piece that holds it
+                if (eng::FindProp(eng::ClassOf(piece), "PDA_MaterialLibrary"))
+                    if ((lib = eng::ReadObj(piece, "PDA_MaterialLibrary"))) break;
+        library = eng::MakeWeak(lib);
+    }
+    if (!lib) return lines;
+    Obj textLib = eng::FindCdo("KismetTextLibrary"), systemLib = eng::FindCdo("KismetSystemLibrary");
+    for (Obj category : eng::ReadObjArray(lib, "BallestMaterialCategories")) {
+        if (!category) continue;
+        struct TextBytes {
+            uint8_t bytes[16];
+        } name{};
+        std::string title = eng::ObjName(category);
+        if (eng::ReadBytes(category, "MaterialName", name.bytes, sizeof name.bytes)) {
+            const eng::Params text = eng::Call(textLib, "Conv_TextToString", name);
+            if (const uint8_t* r = text.Return()) {
+                const std::string read = eng::ReadFString(r);
+                if (!read.empty()) title = read;
+            }
+        }
+        std::map<int, Obj> materials;
+        std::map<int, std::array<float, 4>> colours;
+        eng::ForEachMapEntry(category, "ColorMaterialMap", 1, 8, [&](const uint8_t* key, const uint8_t* value) {
+            Obj m = nullptr;
+            std::memcpy(&m, value, sizeof m);
+            materials[*key] = m;
+        });
+        eng::ForEachMapEntry(category, "ColorColorMap", 1, 4, [&](const uint8_t* key, const uint8_t* value) {
+            std::array<float, 4> c{};
+            std::memcpy(c.data(), value, sizeof(float) * 4);
+            colours[*key] = c;
+        });
+        // each colour's preview picture (a soft reference: its path, loaded when shown)
+        std::map<int, std::string> previews;
+        Obj toString = eng::FunctionOn(systemLib, "Conv_SoftObjectReferenceToString");
+        int32_t softSize = 0;
+        if (toString) {
+            eng::Params probe(toString);
+            softSize = probe.SizeOf("SoftObjectReference");
+        }
+        int entries = 0, converted = 0, read = 0;
+        eng::ForEachMapEntry(category, "ColorPreviewTextureMap", 1, 8, [&](const uint8_t* key, const uint8_t* value) {
+            ++entries;
+            std::string path;
+            if (toString && softSize > 0) {
+                eng::Params conv(toString);
+                if (conv.SetArg(0, value, static_cast<size_t>(softSize)) && eng::Invoke(systemLib, conv))
+                    if (const uint8_t* r = conv.Return()) path = eng::ReadFString(r);
+                if (!path.empty()) ++converted;
+            }
+            // else straight from the soft reference: a weak pointer (8 bytes), then the asset's path as two names,
+            // its package and the asset ("/Game/X/T_Y" "T_Y" -> "/Game/X/T_Y.T_Y")
+            if (path.empty()) {
+                uint32_t pkgIndex = 0, assetIndex = 0;
+                int32_t pkgNumber = 0, assetNumber = 0;
+                std::memcpy(&pkgIndex, value + 8, 4);
+                std::memcpy(&pkgNumber, value + 12, 4);
+                std::memcpy(&assetIndex, value + 16, 4);
+                std::memcpy(&assetNumber, value + 20, 4);
+                const std::string package = eng::Name(pkgIndex, pkgNumber), asset = eng::Name(assetIndex, assetNumber);
+                if (package.rfind("/", 0) == 0 && !asset.empty() && asset != "None") {
+                    path = package + "." + asset;
+                    ++read;
+                }
+            }
+            if (!path.empty()) previews[*key] = path;
+        });
+        static int told = 0;
+        if (told++ < 2)
+            hostlog::Info("editor: material library category '" + title + "': " + std::to_string(entries) + " preview(s), " +
+                          std::to_string(converted) + " converted, " + std::to_string(read) + " read from the reference" +
+                          (previews.empty() ? "" : " (" + previews.begin()->second + ")") + "; soft reference " +
+                          std::to_string(softSize) + " bytes");
+        for (const auto& [colour, material] : materials) {
+            if (!material) continue;
+            const eng::Params path = eng::Call(systemLib, "GetPathName", material);
+            const uint8_t* r = path.Return();
+            const std::string materialPath = r ? eng::ReadFString(r) : "";
+            if (materialPath.empty()) continue;
+            const std::array<float, 4> c = colours.count(colour) ? colours[colour] : std::array<float, 4>{0.5f, 0.5f, 0.5f, 1};
+            char rgb[64];
+            std::snprintf(rgb, sizeof rgb, "|%.3f|%.3f|%.3f", c[0], c[1], c[2]);
+            const std::string preview = previews.count(colour) ? previews[colour] : "";
+            const std::string surface = SurfaceTexture(material);
+            lines.push_back(title + "|" + materialPath + rgb + "|" + preview + "|" + surface + "|" + gBumpTextures[material]);
+        }
+    }
+    return lines;
+}
+
+// A texture as a grey picture: drawn into a small render target with a canvas, its pixels read back, each made grey
+// (its brightness; or, for a normal map, how far the surface tilts there, grooves dark), and saved as a BMP in the
+// host's data folder (cache\grey_<texture>.bmp). Its path, or "" if it couldn't be made. A UI picture can only be
+// multiplied by a colour, so a texture with colour of its own (a normal map's red and green) can't be tinted true:
+// this grey version can, keeping its pattern.
+std::string GreyTexture(const std::string& texturePath, bool bumps) {
+    static std::map<std::string, std::string> made;
+    const std::string key = texturePath + (bumps ? "#bumps" : "");
+    if (auto it = made.find(key); it != made.end()) return it->second;
+    made[key] = "";
+    Obj texture = cosmetics::LoadAsset(eng::Widen(texturePath));
+    Obj world = game::PlayerController();
+    Obj lib = eng::FindCdo("KismetRenderingLibrary");
+    if (!texture || !world || !lib) return "";
+    constexpr int kSize = 64;
+    struct LinearColor {
+        float r, g, b, a;
+    };
+    eng::Params create(eng::FunctionOn(lib, "CreateRenderTarget2D"));
+    const LinearColor black{0, 0, 0, 1};
+    create.Set("WorldContextObject", world);
+    create.Set("Width", int32_t{kSize});
+    create.Set("Height", int32_t{kSize});
+    create.Set("Format", uint8_t{2});                               // RTF_RGBA8: linear, as a normal map is
+    create.Set("ClearColor", black);
+    create.Set("bAutoGenerateMipMaps", uint8_t{0});
+    create.Set("bSupportUAVs", uint8_t{0});
+    if (!eng::Invoke(lib, create)) return "";
+    Obj target = create.ReturnObj();
+    if (!target) return "";
+    eng::Params begin(eng::FunctionOn(lib, "BeginDrawCanvasToRenderTarget"));
+    begin.Set("WorldContextObject", world);
+    begin.Set("TextureRenderTarget", target);
+    if (!eng::Invoke(lib, begin)) return "";
+    Obj canvas = begin.GetObj("Canvas");
+    size_t contextSize = 0;
+    const uint8_t* contextBytes = begin.Get("Context", &contextSize);
+    const std::vector<uint8_t> context(contextBytes, contextBytes ? contextBytes + contextSize : contextBytes);
+    if (canvas) {
+        eng::Params draw(eng::FunctionOn(canvas, "K2_DrawTexture"));
+        const w::Vec2 zero{0, 0}, size{kSize, kSize}, one{1, 1};
+        const LinearColor white{1, 1, 1, 1};
+        draw.Set("RenderTexture", texture);
+        draw.Set("ScreenPosition", zero);
+        draw.Set("ScreenSize", size);
+        draw.Set("CoordinatePosition", zero);
+        draw.Set("CoordinateSize", one);
+        draw.Set("RenderColor", white);
+        draw.Set("BlendMode", uint8_t{0});                          // opaque
+        draw.Set("Rotation", 0.0f);
+        draw.Set("PivotPoint", zero);
+        eng::Invoke(canvas, draw);
+    }
+    eng::Params end(eng::FunctionOn(lib, "EndDrawCanvasToRenderTarget"));
+    end.Set("WorldContextObject", world);
+    if (!context.empty()) end.Set("Context", context.data(), context.size());
+    eng::Invoke(lib, end);
+    eng::Params read(eng::FunctionOn(lib, "ReadRenderTarget"));      // (it waits for the drawing to be done)
+    read.Set("WorldContextObject", world);
+    read.Set("TextureRenderTarget", target);
+    read.Set("bNormalize", uint8_t{0});
+    if (!eng::Invoke(lib, read) || !read.ReturnBool()) return "";
+    struct Array {
+        uint8_t* data;
+        int32_t num, max;
+    } samples{};
+    size_t arraySize = 0;
+    const uint8_t* arrayBytes = read.Get("OutSamples", &arraySize);
+    if (!arrayBytes || arraySize != sizeof samples) return "";
+    std::memcpy(&samples, arrayBytes, sizeof samples);
+    if (!samples.data || samples.num < kSize * kSize) return "";
+    // grey, row by row (FColor: blue, green, red, alpha)
+    std::vector<uint8_t> grey(static_cast<size_t>(kSize) * kSize);
+    for (int i = 0; i < kSize * kSize; ++i) {
+        const uint8_t* c = samples.data + static_cast<size_t>(i) * 4;
+        const float r = c[2] / 255.0f, g = c[1] / 255.0f, b = c[0] / 255.0f;
+        float v;
+        if (bumps) {
+            const float nx = r * 2 - 1, ny = g * 2 - 1;             // the surface's tilt, x and y
+            const float tilt = std::min(1.0f, std::sqrt(nx * nx + ny * ny) * 1.6f);
+            v = 0.35f + 0.65f * (1 - tilt);                         // flat light, grooves dark
+        } else {
+            v = 0.3f * r + 0.59f * g + 0.11f * b;
+        }
+        grey[static_cast<size_t>(i)] = static_cast<uint8_t>(std::clamp(v * 255.0f + 0.5f, 0.0f, 255.0f));
+    }
+    // a 24-bit BMP (rows bottom up, each padded to 4 bytes): the game reads it as a picture file
+    std::string name = eng::ObjName(texture);
+    for (char& ch : name)
+        if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '_' && ch != '-') ch = '_';
+    const std::wstring folder = hostlog::DataDir() + L"\\cache";
+    CreateDirectoryW(folder.c_str(), nullptr);
+    const std::wstring file = folder + L"\\grey_" + eng::Widen(name) + (bumps ? L"_bumps" : L"") + L".bmp";
+    const uint32_t rowBytes = kSize * 3, imageBytes = rowBytes * kSize, fileBytes = 54 + imageBytes;
+    std::vector<uint8_t> bmp(fileBytes, 0);
+    auto put32 = [&](size_t at, uint32_t v) { std::memcpy(bmp.data() + at, &v, 4); };
+    auto put16 = [&](size_t at, uint16_t v) { std::memcpy(bmp.data() + at, &v, 2); };
+    bmp[0] = 'B';
+    bmp[1] = 'M';
+    put32(2, fileBytes);
+    put32(10, 54);
+    put32(14, 40);
+    put32(18, kSize);
+    put32(22, kSize);
+    put16(26, 1);
+    put16(28, 24);
+    put32(34, imageBytes);
+    for (int y = 0; y < kSize; ++y)
+        for (int x = 0; x < kSize; ++x) {
+            const uint8_t v = grey[static_cast<size_t>(kSize - 1 - y) * kSize + x];
+            uint8_t* px = bmp.data() + 54 + static_cast<size_t>(y) * rowBytes + static_cast<size_t>(x) * 3;
+            px[0] = px[1] = px[2] = v;
+        }
+    HANDLE h = CreateFileW(file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return "";
+    DWORD written = 0;
+    const bool ok = WriteFile(h, bmp.data(), fileBytes, &written, nullptr) && written == fileBytes;
+    CloseHandle(h);
+    if (!ok) return "";
+    made[key] = eng::Narrow(file.c_str(), static_cast<int>(file.size()));
+    return made[key];
+}
+
+// Groups, the editor's own (saved with the map: a name and its pieces). The game keeps them in native code with no
+// reflected way to list them, so they are reached through the selection, as the editor's group buttons do.
+// The selection's group name: "" when the selection is no named group.
+std::string SelectionGroupName() {
+    Obj handler = Handler();
+    if (!handler || Selection().empty()) return "";
+    const eng::Params r = eng::Call(handler, "GetSelectionGroupName");
+    const uint8_t* text = r.Return();
+    return text ? eng::ReadFString(text) : "";
+}
+// Names the selected group (RenameSelectionGroup; the editor refuses when the selection isn't one group).
+bool NameSelectionGroup(const std::string& name) {
+    Obj handler = Handler();
+    if (!handler || name.empty()) return false;
+    const bool can = eng::Call(handler, "CanRenameSelectionGroup").ReturnBool();
+    const std::wstring wide = eng::Widen(name);
+    const eng::FString text{wide.c_str(), static_cast<int32_t>(wide.size()) + 1, static_cast<int32_t>(wide.size()) + 1};
+    eng::Params rename(eng::FunctionOn(handler, "RenameSelectionGroup"));
+    const bool ran = rename.Set("Name", &text, sizeof text) && eng::Invoke(handler, rename);
+    const bool named = ran && rename.ReturnBool();
+    static int told = 0;
+    if (!named && told++ < 5)
+        hostlog::Warn("editor: naming the group '" + name + "' failed: CanRenameSelectionGroup " + (can ? "yes" : "no") +
+                      ", RenameSelectionGroup " + (ran ? "ran, refused" : "didn't run") + "; the selection's group is '" +
+                      SelectionGroupName() + "' (" + std::to_string(Selection().size()) + " selected)");
+    return named;
+}
+// Groups the selected pieces (the editor's Group button) and names the new group.
+bool GroupSelection(const std::string& name) {
+    if (RefusedForJoiner("grouping from a plugin")) return false;
+    Obj handler = Handler();
+    if (!handler || Selection().empty()) return false;
+    HoldRefreshes(true);
+    const size_t before = Selection().size();
+    const bool grouped = eng::Call(handler, "GroupSelection").Invoked();
+    HoldRefreshes(false);
+    static int told = 0;
+    if (told++ < 3)
+        hostlog::Info("editor: GroupSelection " + std::string(grouped ? "ran" : "didn't run") + " on " + std::to_string(before) +
+                      " piece(s); now " + std::to_string(Selection().size()) + " selected, group name '" + SelectionGroupName() +
+                      "', can rename " + (eng::Call(handler, "CanRenameSelectionGroup").ReturnBool() ? "yes" : "no"));
+    return grouped && (name.empty() || NameSelectionGroup(name));
+}
+
+// Pieces placed the way the palette places one (the handler's SpawnActor, not pre-placed: recorded in the editor's
+// history), each at its whole transform, with a material when one is given. Unlike SpawnPieces this doesn't paste.
+std::vector<int> PlacePieces(const std::vector<Spawn>& pieces, const std::vector<std::string>& materials, const std::string& group) {
+    std::vector<int> made;
+    std::vector<Obj> actors;
+    std::vector<std::string> paints;
+    if (RefusedForJoiner("placing pieces from a plugin")) return made;
+    Obj handler = Handler();
+    if (!handler) return made;
+    HoldRefreshes(true);
+    gPlacingForPlugin = true;
+    for (size_t k = 0; k < pieces.size(); ++k) {
+        Obj cls = PieceClass(pieces[k].classPath);
+        if (!cls) {
+            hostlog::Warn("editor: PlacePieces: no piece class " + pieces[k].classPath);
+            made.push_back(-1);
+            continue;
+        }
+        const TransformBytes t = MakeTransform(pieces[k].location, pieces[k].rotation, pieces[k].scale);
+        eng::Params spawn(eng::FunctionOn(handler, "SpawnActor"));
+        Obj actor = nullptr;
+        if (spawn.SetArg(0, cls) && spawn.SetArg(1, t.bytes, sizeof t.bytes) && spawn.SetArg(2, uint8_t{0}) &&
+            eng::Invoke(handler, spawn))
+            actor = spawn.ReturnObj();
+        if (!actor) {
+            made.push_back(-1);
+            continue;
+        }
+        // the spawn's own scale isn't trusted (a paste leaves 1, measured): the whole transform the gizmo's way
+        SetTransformThroughEditor(actor, pieces[k].location, pieces[k].rotation, &pieces[k].scale);
+        const int id = IdOf(actor);
+        gKnown.insert(id);                                          // not a placement from the palette
+        gFresh.erase(id);
+        made.push_back(id);
+        actors.push_back(actor);
+        paints.push_back(k < materials.size() ? materials[k] : std::string());
+    }
+    gPlacingForPlugin = false;
+    HoldRefreshes(false);
+    for (size_t k = 0; k < actors.size(); ++k)
+        if (!paints[k].empty() && eng::IsLive(actors[k])) SetMaterialOn(actors[k], paints[k], 0);
+    // one of the editor's groups, when named: the new pieces grabbed by their actors (Select by id misses them, they
+    // aren't in AllActors yet), grouped and named, then let go
+    if (!group.empty() && !actors.empty()) {
+        HoldRefreshes(true);
+        eng::Call(handler, "Deselect");
+        bool append = false;
+        for (Obj a : actors)
+            if (eng::IsLive(a)) {
+                eng::Call(handler, "GrabWithNotifications", a, static_cast<uint8_t>(append), uint8_t{0});
+                append = true;
+            }
+        HoldRefreshes(false);
+        GroupSelection(group);
+        eng::Call(handler, "Deselect");
+    }
+    return made;
+}
 
 bool gJoiner = false;
 void SetJoiner(bool on) { gJoiner = on; }
@@ -840,7 +1438,8 @@ std::vector<int> SpawnPieces(const std::vector<Spawn>& pieces, bool drop, const 
     const int objectsBefore = eng::NumObjects();
     BeginSpawnBatch();
     eng::Params begin(eng::FunctionOn(handler, "BeginHistory"));
-    const bool opened = text && begin.Set("Description", text, textSize) && eng::Invoke(handler, begin);
+    // (inside a plugin undo step: part of that step, no step of its own)
+    const bool opened = gStepDepth == 0 && text && begin.Set("Description", text, textSize) && eng::Invoke(handler, begin);
     // pieces replaced: deleted the way the editor's Delete key does (Server_Delete), inside the same step
     if (!remove.empty()) {
         std::vector<Obj> gone;
@@ -1395,7 +1994,7 @@ void SpawnHooked(Obj context, uint8_t* frame, void* result) {
     gSpawnOriginal(context, frame, result);
     Obj spawned = nullptr;
     if (result) std::memcpy(&spawned, result, sizeof spawned);
-    if (spawned && gSpawned.size() < 64) gSpawned.push_back(spawned);
+    if (spawned && !gPlacingForPlugin && gSpawned.size() < 64) gSpawned.push_back(spawned);
 }
 
 bool SpawnHookInstalled() { return gSpawnOriginal != nullptr; }
