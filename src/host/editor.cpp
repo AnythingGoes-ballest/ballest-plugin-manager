@@ -23,6 +23,7 @@
 #include "input.hpp"
 #include "layout.hpp"
 #include "log.hpp"
+#include "plugins.hpp"
 #include "widgets.hpp"
 
 using eng::Obj;
@@ -46,6 +47,14 @@ eng::Weak gKnownHandler;
 std::vector<int> gPlaced;
 int gStepDepth = 0;            // a plugin undo step: how deep, and whether it opened the history (see BeginUndoStep)
 bool gStepOpened = false;
+int gStepOwner = -1;           // the plugin whose step it is (plugins::Current() when it began)
+// Pieces a plugin placed with PlacePieces that the handler doesn't list yet (it lists new pieces in AllActors only
+// once their history step ends): Resolve takes them too, so a plugin can paint, move or group what it just placed.
+struct JustPlaced {
+    eng::Weak actor;
+    ULONGLONG at;
+};
+std::vector<JustPlaced> gJustPlaced;
 bool gTabCycling = false, gForceRotateContext = false;
 int gRotateMode = kRotateDefault;
 ULONGLONG gLastDetailsSearch = 0;
@@ -98,8 +107,13 @@ Obj Resolve(int id) {
     if (!o || !eng::IsA(o, eng::Get(actorClass))) return nullptr;
     for (Obj piece : eng::ReadObjArray(Handler(), "AllActors"))       // a placed piece, nothing else
         if (piece == o) return o;
+    for (const JustPlaced& p : gJustPlaced)                             // or one a plugin placed a moment ago
+        if (eng::Get(p.actor) == o) return o;
     return nullptr;
 }
+
+// The editor, open and not in a test run: what a plugin's edits need.
+bool Editing() { return Handler() && !race::EditorTesting(); }
 
 int IdOf(Obj actor) { return eng::MakeWeak(actor).index; }
 
@@ -409,12 +423,27 @@ void BeginSpawnBatch();    // SpawnPieces' UI refreshes held to the end: further
 void EndSpawnBatch();
 }  // namespace
 
+// A step a plugin left open is closed right after the plugins' code in the same host frame (AfterPlugins), before the
+// game's next tick, so the player's own edits (and a Create Together joiner's) never join it.
+void CloseOpenStep(const char* why) {
+    if (gStepDepth == 0) return;
+    static int told = 0;
+    if (told++ < 5) hostlog::Warn(std::string("editor: a plugin's undo step was still open ") + why + "; closed");
+    gStepDepth = 1;
+    gStepOwner = -1;
+    EndUndoStep();
+}
+void AfterPlugins() {
+    CloseOpenStep("after its code ran");
+    const ULONGLONG now = GetTickCount64();
+    std::erase_if(gJustPlaced, [&](const JustPlaced& p) { return !eng::Get(p.actor) || now - p.at > 5000; });
+}
+void CloseStepOf(int owner) {
+    if (gStepDepth > 0 && gStepOwner == owner) CloseOpenStep("when the plugin stopped");
+}
+
 void Frame() {
-    if (gStepDepth > 0) {
-        hostlog::Warn("editor: a plugin left an undo step open; closed at the next frame");
-        gStepDepth = 1;
-        EndUndoStep();
-    }
+    CloseOpenStep("at the next frame");
     Obj pawn = Pawn();
     gHandler = eng::MakeWeak(pawn ? eng::ReadObj(pawn, "SKGMLEHandler") : nullptr);
     if (Handler()) gLastHandler = gHandler;
@@ -518,16 +547,16 @@ Asked& AskedFor(Obj a) {
 // A move inside a plugin's undo step, recorded the way the editor records an edit: a snapshot of the piece before
 // (BeginPropertyEdit) and after (CommitPropertyEdit). Server_SetActorTransforms alone moves it but isn't undone
 // (measured: an undone "add floor" left the moved floors where they went).
-bool MoveRecorded(Obj a, const Vec3& at, const Rot& turn) {
+bool MoveRecorded(Obj a, const Vec3& at, const Rot& turn, const Vec3* scale = nullptr) {
     Obj handler = Handler();
-    if (gStepDepth == 0 || !handler) return SetTransformThroughEditor(a, at, turn);
+    if (gStepDepth == 0 || !handler) return SetTransformThroughEditor(a, at, turn, scale);
     static eng::Params text = eng::MakeText("Move pieces");
     size_t size = 0;
     const uint8_t* description = text.Return(&size);
     eng::Params begin(eng::FunctionOn(handler, "BeginPropertyEdit"));
     const bool began = description && begin.Set("Target", &a, sizeof a) && begin.Set("Description", description, size) &&
                        eng::Invoke(handler, begin);
-    const bool moved = SetTransformThroughEditor(a, at, turn);
+    const bool moved = SetTransformThroughEditor(a, at, turn, scale);
     if (began) eng::Call(handler, "CommitPropertyEdit", a);
     return moved;
 }
@@ -621,15 +650,18 @@ bool Undo() { return Handler() && eng::Call(Handler(), "Undo").Invoked(); }
 // A plugin change as ONE step of the editor's undo history: everything recorded between BeginUndoStep and
 // EndUndoStep (pieces spawned, prefabs, deletes, moves made with SetLocation / SetRotation / RotatePieces) is one
 // Ctrl+Z. The editor's own operations open their step with BeginHistoryIfNone, so they fold into the open one.
-// Nested calls share the outermost step. A step still open when the next frame starts is closed then.
+// Nested calls share the outermost step. The step is the plugin's that began it: another plugin can neither join nor
+// end it. A step still open once the plugins' code has run for the frame is closed then (AfterPlugins), and when its
+// plugin is stopped or unloaded. Not in a test run (there is no editing then).
 
 bool RefusedForJoiner(const char* what);
 bool StepOpen() { return gStepDepth > 0; }
 bool BeginUndoStep(const std::string& description) {
     if (RefusedForJoiner("an undo step from a plugin")) return false;
     Obj handler = Handler();
-    if (!handler) return false;
+    if (!handler || race::EditorTesting()) return false;
     if (gStepDepth > 0) {
+        if (gStepOwner != plugins::Current()) return false;     // another plugin's step
         ++gStepDepth;
         return true;
     }
@@ -640,10 +672,13 @@ bool BeginUndoStep(const std::string& description) {
     if (!bytes || !begin.Set("Description", bytes, textSize) || !eng::Invoke(handler, begin)) return false;
     gStepOpened = begin.ReturnBool();
     gStepDepth = 1;
+    gStepOwner = plugins::Current();
     return true;
 }
 void EndUndoStep() {
-    if (gStepDepth == 0 || --gStepDepth > 0) return;
+    if (gStepDepth == 0 || (gStepOwner >= 0 && gStepOwner != plugins::Current())) return;
+    if (--gStepDepth > 0) return;
+    gStepOwner = -1;
     if (gStepOpened && Handler()) eng::Call(Handler(), "EndHistoryIfOpened", uint8_t{1});
     gStepOpened = false;
 }
@@ -764,13 +799,25 @@ TransformBytes MakeTransform(const Vec3& at, const Rot& turn, const Vec3& scale)
     return t;
 }
 
-
+// A piece class by its path: only a class the editor places, a subclass of BP_BaseItem_C (the palette's pieces), never
+// any other asset or actor class (it is handed to SpawnActor as a class: anything else would be read as one). Null if
+// it isn't one.
 Obj PieceClass(const std::string& path) {
     static std::map<std::string, eng::Weak> classes;
-    if (Obj cached = eng::Get(classes[path])) return cached;
+    static eng::Weak classClass, baseItem;
+    if (path.empty() || path.size() > 300) return nullptr;
+    if (auto it = classes.find(path); it != classes.end())
+        if (Obj cached = eng::Get(it->second)) return cached;
+    if (!eng::Get(classClass)) classClass = eng::MakeWeak(eng::FindClass("Class"));
+    if (!eng::Get(baseItem)) baseItem = eng::MakeWeak(eng::FindClass("BP_BaseItem_C"));
+    Obj base = eng::Get(baseItem);
     const size_t dot = path.rfind('.');
     Obj cls = eng::FindClass(dot == std::string::npos ? path : path.substr(dot + 1));
     if (!cls) cls = cosmetics::LoadAsset(eng::Widen(path));
+    if (!cls || !base || !eng::IsA(cls, eng::Get(classClass))) return nullptr;
+    bool piece = false;
+    for (Obj s = cls; s && !piece; s = eng::SuperOf(s)) piece = s == base;
+    if (!piece) return nullptr;
     classes[path] = eng::MakeWeak(cls);
     return cls;
 }
@@ -803,23 +850,101 @@ void MoveDrops() {
 }
 }  // namespace
 
+// The editor's material library (PDA_MaterialCategories: the asset, loaded with the editor's pieces, or through a piece
+// that holds it), or null.
+Obj MaterialLibrary() {
+    static eng::Weak library;
+    Obj lib = eng::Get(library);
+    if (lib) return lib;
+    if (Obj cls = eng::FindClass("PDA_MaterialCategories_C"))
+        eng::ForEachObject([&](Obj o) {
+            if (eng::ClassOf(o) != cls || eng::IsDefaultObject(o)) return true;
+            lib = o;
+            return false;
+        });
+    if (!lib)
+        for (Obj piece : AllActors())
+            if (eng::FindProp(eng::ClassOf(piece), "PDA_MaterialLibrary"))
+                if ((lib = eng::ReadObj(piece, "PDA_MaterialLibrary"))) break;
+    library = eng::MakeWeak(lib);
+    return lib;
+}
+
+// A material of the editor's library by its path ("/Game/.../MI_Env_Red_Smooth.MI_Env_Red_Smooth"): only what a
+// player can apply by hand in the Details panel, and only a material. Null for anything else.
+Obj LibraryMaterial(const std::string& path) {
+    static eng::Weak forLibrary;
+    static std::map<std::string, eng::Weak> known;          // the library's materials by path
+    Obj lib = MaterialLibrary();
+    if (!lib || path.empty() || path.size() > 300) return nullptr;
+    auto find = [&]() -> Obj {
+        auto it = known.find(path);
+        return it == known.end() ? nullptr : eng::Get(it->second);
+    };
+    if (eng::Get(forLibrary) == lib)
+        if (Obj m = find()) return m;
+    known.clear();
+    forLibrary = eng::MakeWeak(lib);
+    Obj materialClass = eng::FindClass("MaterialInterface");
+    for (Obj category : eng::ReadObjArray(lib, "BallestMaterialCategories")) {
+        if (!category) continue;
+        eng::ForEachMapEntry(category, "ColorMaterialMap", 1, 8, [&](const uint8_t*, const uint8_t* value) {
+            Obj m = nullptr;
+            std::memcpy(&m, value, sizeof m);
+            if (m && eng::IsA(m, materialClass)) known[eng::PathOf(m)] = eng::MakeWeak(m);
+        });
+    }
+    return find();
+}
+
+// SKGMLEMeshComponent (GetMeshComponentData's elements), read from reflection: its size, where its Materials array
+// and MaterialAssetPaths array are, and SKGMLEMaterial's size and fields. All -1 if this game build doesn't have them.
+struct MeshDataLayout {
+    int size = -1, materials = -1, paths = -1;
+    int materialSize = -1, materialObject = -1, materialIndex = -1;
+    bool Ok() const { return size > 0 && size <= 0x200 && materials >= 0 && paths >= 0 && materialSize > 0 && materialObject >= 0 && materialIndex >= 0; }
+};
+const MeshDataLayout& MeshLayout() {
+    static MeshDataLayout l;
+    static bool read = false;
+    if (read) return l;
+    Obj fn = eng::FunctionOn(eng::FindCdo("SKGMLEStatics"), "GetMeshComponentData");
+    if (!fn) return l;
+    read = true;
+    const eng::Prop element = eng::InnerOf(eng::FindProp(fn, "ReturnValue"));
+    Obj mesh = element ? eng::StructOf(element) : nullptr;
+    if (!mesh) return l;
+    const eng::Prop materials = eng::FindProp(mesh, "Materials"), paths = eng::FindProp(mesh, "MaterialAssetPaths");
+    const eng::Prop material = materials ? eng::InnerOf(materials) : eng::Prop{};
+    Obj materialStruct = material ? eng::StructOf(material) : nullptr;
+    const eng::Prop object = materialStruct ? eng::FindProp(materialStruct, "Material") : eng::Prop{};
+    const eng::Prop index = materialStruct ? eng::FindProp(materialStruct, "MaterialIndex") : eng::Prop{};
+    if (!materials || !paths || !material || !object || !index || object.size != 8 || index.size != 4) return l;
+    l = {element.size, materials.offset, paths.offset, material.size, object.offset, index.offset};
+    return l;
+}
+
 // A piece's material, the way the Details panel sets it: the game's own description of the piece's meshes
 // (SKGMLEStatics GetMeshComponentData) with one slot's material swapped, handed to the handler's Server_ApplyMaterial
-// (recorded in the editor's history, so inside an undo step it is part of that step).
-//   SKGMLEMeshComponent (0x40): MeshComponent 0x00, MeshComponentTag 0x08, Materials 0x10 (SKGMLEMaterial: Material,
-//   MaterialIndex; 0x10 each), MeshAssetPath 0x20, MaterialAssetPaths 0x30.
-bool SetMaterialOn(Obj actor, const std::string& materialPath, int slot);
+// (recorded in the editor's history, so inside an undo step it is part of that step). Only a material of the editor's
+// library (LibraryMaterial); not while editing together (as RecolorPiece) or in a test run.
+bool SetMaterialOn(Obj actor, Obj material, int slot);
 bool SetMaterial(int id, const std::string& materialPath, int slot) {
-    if (RefusedForJoiner("setting a material from a plugin")) return false;
-    return SetMaterialOn(Resolve(id), materialPath, slot);
-}
-// (by the actor: pieces placed a moment ago aren't listed in the handler's AllActors yet, so Resolve misses them)
-bool SetMaterialOn(Obj actor, const std::string& materialPath, int slot) {
-    Obj handler = Handler();
-    if (!handler || !actor || slot < 0 || slot > 63) return false;
-    Obj material = cosmetics::LoadAsset(eng::Widen(materialPath));
+    if (RefusedForJoiner("setting a material from a plugin") || gNetworked) return false;
+    Obj material = LibraryMaterial(materialPath);
     if (!material) {
-        hostlog::Warn("editor: SetMaterial: no material " + materialPath);
+        hostlog::Warn("editor: SetMaterial: not a material of the editor's library: " + materialPath.substr(0, 200));
+        return false;
+    }
+    return SetMaterialOn(Resolve(id), material, slot);
+}
+bool SetMaterialOn(Obj actor, Obj material, int slot) {
+    Obj handler = Handler();
+    const MeshDataLayout& layout = MeshLayout();
+    if (!Editing() || !actor || !material || slot < 0 || slot > 63) return false;
+    if (!layout.Ok()) {
+        static int told = 0;
+        if (told++ < 1) hostlog::Warn("editor: SetMaterial: this game build's SKGMLEMeshComponent isn't as expected");
         return false;
     }
     struct Array {
@@ -832,55 +957,60 @@ bool SetMaterialOn(Obj actor, const std::string& materialPath, int slot) {
     const uint8_t* r = meshes.Return(&size);
     Array list{};
     if (r && size == sizeof list) std::memcpy(&list, r, sizeof list);
-    uint8_t component[0x40] = {};
+    std::vector<uint8_t> component(static_cast<size_t>(layout.size), 0);
     if (list.num >= 1 && list.data) {
-        std::memcpy(component, list.data, sizeof component);       // the first mesh (a primitive has one)
+        std::memcpy(component.data(), list.data, component.size());     // the first mesh (a primitive has one)
     } else {
         // no description from the game: the piece's preferred mesh, by hand
-        const uint64_t none = 0;                                    // FName None
+        const uint64_t none = 0;                                        // FName None
         Obj mesh = eng::Call(statics, "FindPreferredMeshComponent", actor, none).ReturnObj();
-        std::memcpy(component, &mesh, sizeof mesh);
+        std::memcpy(component.data(), &mesh, sizeof mesh);
     }
     Obj meshComponent = nullptr;
-    std::memcpy(&meshComponent, component, sizeof meshComponent);
+    std::memcpy(&meshComponent, component.data(), sizeof meshComponent);
     if (!meshComponent) {
         hostlog::Warn("editor: SetMaterial: the piece has no mesh to paint");
         return false;
     }
-    struct Material {
-        Obj object;
-        int32_t index, pad;
-    };
-    static_assert(sizeof(Material) == 0x10, "SKGMLEMaterial is 0x10 bytes");
+    // its materials (SKGMLEMaterial: the material and its slot), the slot's swapped or added
+    const size_t stride = static_cast<size_t>(layout.materialSize);
     Array old{};
-    std::memcpy(&old, component + 0x10, sizeof old);
-    std::vector<Material> materials;
-    for (int32_t i = 0; old.data && i < old.num && i < 64; ++i) {
-        Material m{};
-        std::memcpy(&m, old.data + i * sizeof(Material), sizeof m);
-        materials.push_back(m);
-    }
+    std::memcpy(&old, component.data() + layout.materials, sizeof old);
+    const int32_t count = old.data ? std::clamp(old.num, 0, 64) : 0;
+    std::vector<uint8_t> materials(stride * static_cast<size_t>(count));
+    if (count > 0) std::memcpy(materials.data(), old.data, materials.size());
     bool found = false;
-    for (Material& m : materials)
-        if (m.index == slot) m.object = material, found = true;
-    if (!found) materials.push_back({material, slot, 0});
-    Array newMaterials{reinterpret_cast<uint8_t*>(materials.data()), static_cast<int32_t>(materials.size()),
-                       static_cast<int32_t>(materials.size())};
-    std::memcpy(component + 0x10, &newMaterials, sizeof newMaterials);
+    for (int32_t i = 0; i < count; ++i) {
+        uint8_t* m = materials.data() + stride * static_cast<size_t>(i);
+        int32_t index = 0;
+        std::memcpy(&index, m + layout.materialIndex, sizeof index);
+        if (index == slot) std::memcpy(m + layout.materialObject, &material, sizeof material), found = true;
+    }
+    if (!found) {
+        materials.resize(materials.size() + stride, 0);
+        uint8_t* m = materials.data() + materials.size() - stride;
+        const int32_t index = slot;
+        std::memcpy(m + layout.materialObject, &material, sizeof material);
+        std::memcpy(m + layout.materialIndex, &index, sizeof index);
+    }
+    const int32_t materialCount = static_cast<int32_t>(materials.size() / stride);
+    Array newMaterials{materials.data(), materialCount, materialCount};
+    std::memcpy(component.data() + layout.materials, &newMaterials, sizeof newMaterials);
+    // and its saved material paths, the slot's the material's own path
     Array oldPaths{};
-    std::memcpy(&oldPaths, component + 0x30, sizeof oldPaths);
+    std::memcpy(&oldPaths, component.data() + layout.paths, sizeof oldPaths);
     std::vector<std::wstring> texts;
     for (int32_t i = 0; oldPaths.data && i < oldPaths.num && i < 64; ++i)
         texts.push_back(eng::Widen(eng::ReadFString(oldPaths.data + i * sizeof(eng::FString))));
     if (static_cast<int>(texts.size()) <= slot) texts.resize(static_cast<size_t>(slot) + 1);
-    texts[static_cast<size_t>(slot)] = eng::Widen(materialPath);
+    texts[static_cast<size_t>(slot)] = eng::Widen(eng::PathOf(material));
     std::vector<eng::FString> paths;
     for (const std::wstring& t : texts) {
         const int32_t n = static_cast<int32_t>(t.size()) + 1;
         paths.push_back({t.c_str(), n, n});
     }
     Array newPaths{reinterpret_cast<uint8_t*>(paths.data()), static_cast<int32_t>(paths.size()), static_cast<int32_t>(paths.size())};
-    std::memcpy(component + 0x30, &newPaths, sizeof newPaths);
+    std::memcpy(component.data() + layout.paths, &newPaths, sizeof newPaths);
     // A piece paints itself from a material category and colour (BP_BaseItem ActiveBallestMaterials /
     // ActiveMaterialColors), over any material set on its mesh, unless that slot's category is none: as a prefab
     // item with "paint": {"categories": [null], "colors": [1]}.
@@ -890,7 +1020,7 @@ bool SetMaterialOn(Obj actor, const std::string& materialPath, int slot) {
         if (p.SetArg(0, int32_t{slot}) && p.SetArg(1, uint8_t{1}) && p.SetArg(2, noCategory)) eng::Invoke(actor, p);
     }
     eng::Params apply(eng::FunctionOn(handler, "Server_ApplyMaterial"));
-    const bool applied = apply.Set("MaterialData", component, sizeof component) && eng::Invoke(handler, apply);
+    const bool applied = apply.Set("MaterialData", component.data(), component.size()) && eng::Invoke(handler, apply);
     // and the piece keeps it: its own material data (BP_BaseItem's "Map Editor Item Material", which it re-applies
     // and which is saved), handed over the way loading a map does (OnMaterialLoaded: SKGMLEItemMaterialData, the
     // actor then its meshes)
@@ -898,7 +1028,7 @@ bool SetMaterialOn(Obj actor, const std::string& materialPath, int slot) {
         struct {
             Obj actor;
             Array meshes;
-        } item{actor, {component, 1, 1}};
+        } item{actor, {component.data(), 1, 1}};
         static_assert(sizeof item == 24, "SKGMLEItemMaterialData is 24 bytes");
         eng::Params p(loaded);
         if (p.SetArg(0, &item, sizeof item)) eng::Invoke(actor, p);
@@ -932,9 +1062,26 @@ std::string MaterialName(int id, int slot) {
 // at all (a plain colour).
 std::map<Obj, std::string> gBumpTextures;     // each material's normal map, as SurfaceTexture found it ("" if none)
 
+// An array property's elements, from reflection: their size and the offsets of two of their fields (-1 if missing).
+struct ElementLayout {
+    int stride = -1, first = -1, second = -1;
+};
+ElementLayout ElementsOf(Obj cls, const char* array, const std::vector<const char*>& first, const std::vector<const char*>& second) {
+    ElementLayout l;
+    const eng::Prop list = eng::FindProp(cls, array);
+    const eng::Prop element = list ? eng::InnerOf(list) : eng::Prop{};
+    Obj structure = element ? eng::StructOf(element) : nullptr;
+    if (!structure) return l;
+    l.stride = element.size;
+    l.first = eng::NestedOffset(structure, first);
+    l.second = eng::NestedOffset(structure, second);
+    return l;
+}
+
 std::string SurfaceTexture(Obj material) {
     static std::map<Obj, std::string> known;
     if (auto it = known.find(material); it != known.end()) return it->second;
+    Obj textureClass = eng::FindClass("Texture");
     Obj systemLib = eng::FindCdo("KismetSystemLibrary");
     auto pathOf = [&](Obj o) {
         const eng::Params p = eng::Call(systemLib, "GetPathName", o);
@@ -954,42 +1101,45 @@ std::string SurfaceTexture(Obj material) {
     bool usesTextures = false;      // it names any texture at all (a plain colour names none)
     Obj top = nullptr;              // its last parent (the base material)
     for (Obj m = material; m && found.empty(); m = eng::FindProp(eng::ClassOf(m), "Parent") ? eng::ReadObj(m, "Parent") : nullptr) {
-        // TextureParameterValue: ParameterInfo (its Name first), then the texture at +0x10; 0x28 each
-        const eng::Prop params = eng::FindProp(eng::ClassOf(m), "TextureParameterValues");
+        // TextureParameterValue (from reflection): ParameterInfo.Name and the texture, ParameterValue
+        const ElementLayout tp = ElementsOf(eng::ClassOf(m), "TextureParameterValues", {"ParameterInfo", "Name"}, {"ParameterValue"});
+        const bool params = tp.stride > 0 && tp.first >= 0 && tp.second >= 0;
         top = m;
         Array list{};
         if (params && eng::ReadBytes(m, "TextureParameterValues", &list, sizeof list) && list.data && list.num > 0) usesTextures = true;
         if (params && eng::ReadBytes(m, "TextureParameterValues", &list, sizeof list) && list.data)
             for (int32_t i = 0; i < list.num && i < 64 && found.empty(); ++i) {
-                const uint8_t* item = list.data + static_cast<size_t>(i) * 0x28;
+                const uint8_t* item = list.data + static_cast<size_t>(i) * static_cast<size_t>(tp.stride);
                 uint32_t nameIndex = 0;
                 int32_t nameNumber = 0;
-                std::memcpy(&nameIndex, item, 4);
-                std::memcpy(&nameNumber, item + 4, 4);
+                std::memcpy(&nameIndex, item + tp.first, 4);
+                std::memcpy(&nameNumber, item + tp.first + 4, 4);
                 Obj texture = nullptr;
-                std::memcpy(&texture, item + 0x10, sizeof texture);
-                if (!texture) continue;
+                std::memcpy(&texture, item + tp.second, sizeof texture);
+                if (!texture || !eng::IsA(texture, textureClass)) continue;
                 const std::string param = eng::Name(nameIndex, nameNumber), tex = eng::ObjName(texture);
                 if (!isNormal(param) && !isNormal(tex))
                     found = pathOf(texture);
                 else if (bumps.empty())
                     bumps = pathOf(texture);
             }
-        // MaterialTextureInfo: the texture's name at +0x08; 0x10 each
+        // MaterialTextureInfo (from reflection): the texture's name, TextureName
+        const ElementLayout ts = ElementsOf(eng::ClassOf(m), "TextureStreamingData", {"TextureName"}, {"TextureName"});
         Array streamed{};
-        if (found.empty() && eng::FindProp(eng::ClassOf(m), "TextureStreamingData") &&
+        if (found.empty() && ts.stride > 0 && ts.first >= 0 &&
             eng::ReadBytes(m, "TextureStreamingData", &streamed, sizeof streamed) && streamed.data && (usesTextures = true))
             for (int32_t i = 0; i < streamed.num && i < 64 && found.empty(); ++i) {
+                const uint8_t* item = streamed.data + static_cast<size_t>(i) * static_cast<size_t>(ts.stride);
                 uint32_t nameIndex = 0;
                 int32_t nameNumber = 0;
-                std::memcpy(&nameIndex, streamed.data + static_cast<size_t>(i) * 0x10 + 8, 4);
-                std::memcpy(&nameNumber, streamed.data + static_cast<size_t>(i) * 0x10 + 12, 4);
+                std::memcpy(&nameIndex, item + ts.first, 4);
+                std::memcpy(&nameNumber, item + ts.first + 4, 4);
                 std::string name = eng::Name(nameIndex, nameNumber);
                 const size_t slash = name.find_last_of("/.");
                 if (slash != std::string::npos) name = name.substr(slash + 1);
                 if (name.empty() || name == "None") continue;
                 Obj texture = eng::FindObjectByName(name);
-                if (!texture) continue;
+                if (!texture || !eng::IsA(texture, textureClass)) continue;     // (a short name: anything could have it)
                 if (!isNormal(name))
                     found = pathOf(texture);
                 else if (bumps.empty())
@@ -1000,7 +1150,7 @@ std::string SurfaceTexture(Obj material) {
     // material that draws with textures at all: a tiled one's surface, whose own texture is only its bumps
     if (found.empty() && usesTextures && top && eng::FindProp(eng::ClassOf(top), "ReferencedDefaultTextures"))
         for (Obj texture : eng::ReadObjArray(top, "ReferencedDefaultTextures"))
-            if (texture && !isNormal(eng::ObjName(texture))) {
+            if (texture && eng::IsA(texture, textureClass) && !isNormal(eng::ObjName(texture))) {
                 found = pathOf(texture);
                 break;
             }
@@ -1017,23 +1167,7 @@ std::string SurfaceTexture(Obj material) {
 // categories and colours in the library's order.
 std::vector<std::string> PaletteMaterials() {
     std::vector<std::string> lines;
-    static eng::Weak library;
-    Obj lib = eng::Get(library);
-    if (!lib) {
-        // the library asset (not its class default), loaded with the editor's pieces
-        Obj cls = eng::FindClass("PDA_MaterialCategories_C");
-        if (cls)
-            eng::ForEachObject([&](Obj o) {
-                if (eng::ClassOf(o) != cls || eng::ObjName(o).rfind("Default__", 0) == 0) return true;
-                lib = o;
-                return false;
-            });
-        if (!lib)
-            for (Obj piece : AllActors())       // or through a piece that holds it
-                if (eng::FindProp(eng::ClassOf(piece), "PDA_MaterialLibrary"))
-                    if ((lib = eng::ReadObj(piece, "PDA_MaterialLibrary"))) break;
-        library = eng::MakeWeak(lib);
-    }
+    Obj lib = MaterialLibrary();
     if (!lib) return lines;
     Obj textLib = eng::FindCdo("KismetTextLibrary"), systemLib = eng::FindCdo("KismetSystemLibrary");
     for (Obj category : eng::ReadObjArray(lib, "BallestMaterialCategories")) {
@@ -1104,9 +1238,7 @@ std::vector<std::string> PaletteMaterials() {
                           std::to_string(softSize) + " bytes");
         for (const auto& [colour, material] : materials) {
             if (!material) continue;
-            const eng::Params path = eng::Call(systemLib, "GetPathName", material);
-            const uint8_t* r = path.Return();
-            const std::string materialPath = r ? eng::ReadFString(r) : "";
+            const std::string materialPath = eng::PathOf(material);     // as SetMaterial takes it (LibraryMaterial)
             if (materialPath.empty()) continue;
             const std::array<float, 4> c = colours.count(colour) ? colours[colour] : std::array<float, 4>{0.5f, 0.5f, 0.5f, 1};
             char rgb[64];
@@ -1123,16 +1255,24 @@ std::vector<std::string> PaletteMaterials() {
 // (its brightness; or, for a normal map, how far the surface tilts there, grooves dark), and saved as a BMP in the
 // host's data folder (cache\grey_<texture>.bmp). Its path, or "" if it couldn't be made. A UI picture can only be
 // multiplied by a colour, so a texture with colour of its own (a normal map's red and green) can't be tinted true:
-// this grey version can, keeping its pattern.
+// this grey version can, keeping its pattern. Each new one waits for the GPU (ReadRenderTarget), so a session makes
+// kMaxGreyTextures at most; asking again for one already made costs nothing.
+constexpr int kMaxGreyTextures = 128;
 std::string GreyTexture(const std::string& texturePath, bool bumps) {
     static std::map<std::string, std::string> made;
+    if (texturePath.empty() || texturePath.size() > 300) return "";
     const std::string key = texturePath + (bumps ? "#bumps" : "");
     if (auto it = made.find(key); it != made.end()) return it->second;
+    if (static_cast<int>(made.size()) >= kMaxGreyTextures) {
+        static int told = 0;
+        if (told++ < 1) hostlog::Warn("editor: GreyTexture: " + std::to_string(kMaxGreyTextures) + " made this session; no more");
+        return "";
+    }
     made[key] = "";
     Obj texture = cosmetics::LoadAsset(eng::Widen(texturePath));
     Obj world = game::PlayerController();
     Obj lib = eng::FindCdo("KismetRenderingLibrary");
-    if (!texture || !world || !lib) return "";
+    if (!texture || !eng::IsA(texture, eng::FindClass("Texture")) || !world || !lib) return "";
     constexpr int kSize = 64;
     struct LinearColor {
         float r, g, b, a;
@@ -1149,6 +1289,10 @@ std::string GreyTexture(const std::string& texturePath, bool bumps) {
     if (!eng::Invoke(lib, create)) return "";
     Obj target = create.ReturnObj();
     if (!target) return "";
+    struct Release {                                                // the render target let go however this ends
+        Obj lib, target;
+        ~Release() { eng::Call(lib, "ReleaseRenderTarget2D", target); }
+    } release{lib, target};
     eng::Params begin(eng::FunctionOn(lib, "BeginDrawCanvasToRenderTarget"));
     begin.Set("WorldContextObject", world);
     begin.Set("TextureRenderTarget", target);
@@ -1206,9 +1350,15 @@ std::string GreyTexture(const std::string& texturePath, bool bumps) {
         grey[static_cast<size_t>(i)] = static_cast<uint8_t>(std::clamp(v * 255.0f + 0.5f, 0.0f, 255.0f));
     }
     // a 24-bit BMP (rows bottom up, each padded to 4 bytes): the game reads it as a picture file
-    std::string name = eng::ObjName(texture);
+    // named by the texture and a hash of its whole path (two textures may share a short name)
+    std::string name = eng::ObjName(texture).substr(0, 64);
     for (char& ch : name)
         if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '_' && ch != '-') ch = '_';
+    uint32_t hash = 2166136261u;                                    // FNV-1a
+    for (char ch : eng::PathOf(texture)) hash = (hash ^ static_cast<uint8_t>(ch)) * 16777619u;
+    char hashText[16];
+    std::snprintf(hashText, sizeof hashText, "_%08x", hash);
+    name += hashText;
     const std::wstring folder = hostlog::DataDir() + L"\\cache";
     CreateDirectoryW(folder.c_str(), nullptr);
     const std::wstring file = folder + L"\\grey_" + eng::Widen(name) + (bumps ? L"_bumps" : L"") + L".bmp";
@@ -1247,15 +1397,25 @@ std::string GreyTexture(const std::string& texturePath, bool bumps) {
 // The selection's group name: "" when the selection is no named group.
 std::string SelectionGroupName() {
     Obj handler = Handler();
-    if (!handler || Selection().empty()) return "";
+    if (!Editing() || Selection().empty()) return "";
     const eng::Params r = eng::Call(handler, "GetSelectionGroupName");
     const uint8_t* text = r.Return();
     return text ? eng::ReadFString(text) : "";
 }
-// Names the selected group (RenameSelectionGroup; the editor refuses when the selection isn't one group).
+// Names the selected group (RenameSelectionGroup; the editor refuses when the selection isn't one group). The editor
+// takes 1 to 64 letters A-Z and digits 0-9 (measured: anything else is refused with "Use 1 to 64 letters A-Z or digits
+// 0-9 for the group name."), so other names are refused here too.
+constexpr size_t kMaxGroupName = 64;
+bool ValidGroupName(const std::string& name) {
+    if (name.empty() || name.size() > kMaxGroupName) return false;
+    for (char c : name)
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) return false;
+    return true;
+}
 bool NameSelectionGroup(const std::string& name) {
+    if (RefusedForJoiner("naming a group from a plugin")) return false;
     Obj handler = Handler();
-    if (!handler || name.empty()) return false;
+    if (!Editing() || !ValidGroupName(name)) return false;
     const bool can = eng::Call(handler, "CanRenameSelectionGroup").ReturnBool();
     const std::wstring wide = eng::Widen(name);
     const eng::FString text{wide.c_str(), static_cast<int32_t>(wide.size()) + 1, static_cast<int32_t>(wide.size()) + 1};
@@ -1263,17 +1423,25 @@ bool NameSelectionGroup(const std::string& name) {
     const bool ran = rename.Set("Name", &text, sizeof text) && eng::Invoke(handler, rename);
     const bool named = ran && rename.ReturnBool();
     static int told = 0;
-    if (!named && told++ < 5)
+    if (!named && told++ < 5) {
+        // the editor's own reason (its Error text)
+        std::string why;
+        size_t errorSize = 0;
+        const uint8_t* error = ran ? rename.Get("Error", &errorSize) : nullptr;
+        eng::Params conv(eng::FunctionOn(eng::FindCdo("KismetTextLibrary"), "Conv_TextToString"));
+        if (error && conv.SetArg(0, error, errorSize) && eng::Invoke(eng::FindCdo("KismetTextLibrary"), conv))
+            if (const uint8_t* r = conv.Return()) why = eng::ReadFString(r);
         hostlog::Warn("editor: naming the group '" + name + "' failed: CanRenameSelectionGroup " + (can ? "yes" : "no") +
-                      ", RenameSelectionGroup " + (ran ? "ran, refused" : "didn't run") + "; the selection's group is '" +
-                      SelectionGroupName() + "' (" + std::to_string(Selection().size()) + " selected)");
+                      ", RenameSelectionGroup " + (ran ? "ran, refused: '" + why + "'" : "didn't run") +
+                      "; the selection's group is '" + SelectionGroupName() + "' (" + std::to_string(Selection().size()) + " selected)");
+    }
     return named;
 }
 // Groups the selected pieces (the editor's Group button) and names the new group.
 bool GroupSelection(const std::string& name) {
     if (RefusedForJoiner("grouping from a plugin")) return false;
     Obj handler = Handler();
-    if (!handler || Selection().empty()) return false;
+    if (!Editing() || Selection().empty() || (!name.empty() && !ValidGroupName(name))) return false;
     HoldRefreshes(true);
     const size_t before = Selection().size();
     const bool grouped = eng::Call(handler, "GroupSelection").Invoked();
@@ -1287,24 +1455,47 @@ bool GroupSelection(const std::string& name) {
 }
 
 // Pieces placed the way the palette places one (the handler's SpawnActor, not pre-placed: recorded in the editor's
-// history), each at its whole transform, with a material when one is given. Unlike SpawnPieces this doesn't paste.
+// history), each at its whole transform, with a material of the editor's library when one is given, and as one named
+// group when `group` isn't empty. All of it one undo step (the plugin's own step when one is open). Unlike SpawnPieces
+// this doesn't paste. kMaxPlacedPerCall pieces a call at most; a piece whose class isn't a piece, whose material isn't
+// the library's or whose transform isn't finite isn't placed (-1 in its place).
+constexpr size_t kMaxPlacedPerCall = 500;
 std::vector<int> PlacePieces(const std::vector<Spawn>& pieces, const std::vector<std::string>& materials, const std::string& group) {
     std::vector<int> made;
     std::vector<Obj> actors;
-    std::vector<std::string> paints;
+    std::vector<Obj> paints;
     if (RefusedForJoiner("placing pieces from a plugin")) return made;
     Obj handler = Handler();
-    if (!handler) return made;
+    if (!Editing() || pieces.empty() || (!group.empty() && !ValidGroupName(group))) return made;
+    if (pieces.size() > kMaxPlacedPerCall) {
+        hostlog::Warn("editor: PlacePieces: " + std::to_string(pieces.size()) + " pieces in one call; " +
+                      std::to_string(kMaxPlacedPerCall) + " at most");
+        return made;
+    }
+    auto finite = [](const Vec3& v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); };
+    auto finiteRot = [](const Rot& r) { return std::isfinite(r.pitch) && std::isfinite(r.yaw) && std::isfinite(r.roll); };
+    const std::vector<int> selected = Selection();          // the player's selection, put back after grouping
+    const bool ownStep = BeginUndoStep("Place pieces");    // one step (folds into the plugin's own when one is open)
     HoldRefreshes(true);
     gPlacingForPlugin = true;
     for (size_t k = 0; k < pieces.size(); ++k) {
-        Obj cls = PieceClass(pieces[k].classPath);
-        if (!cls) {
-            hostlog::Warn("editor: PlacePieces: no piece class " + pieces[k].classPath);
+        const Spawn& piece = pieces[k];
+        Obj cls = PieceClass(piece.classPath);
+        const std::string& paint = k < materials.size() ? materials[k] : std::string();
+        Obj material = paint.empty() ? nullptr : LibraryMaterial(paint);
+        const bool shaped = finite(piece.location) && finiteRot(piece.rotation) && finite(piece.scale) &&
+                            std::abs(piece.location.x) < 1e7 && std::abs(piece.location.y) < 1e7 && std::abs(piece.location.z) < 1e7 &&
+                            std::abs(piece.scale.x) < 1e4 && std::abs(piece.scale.y) < 1e4 && std::abs(piece.scale.z) < 1e4;
+        if (!cls || (!paint.empty() && !material) || !shaped) {
+            static int told = 0;
+            if (told++ < 5)
+                hostlog::Warn("editor: PlacePieces: " + std::string(!cls ? "not a piece class: " + piece.classPath.substr(0, 200)
+                                                                    : !shaped ? "a transform that isn't finite"
+                                                                              : "not a material of the editor's library: " + paint.substr(0, 200)));
             made.push_back(-1);
             continue;
         }
-        const TransformBytes t = MakeTransform(pieces[k].location, pieces[k].rotation, pieces[k].scale);
+        const TransformBytes t = MakeTransform(piece.location, piece.rotation, piece.scale);
         eng::Params spawn(eng::FunctionOn(handler, "SpawnActor"));
         Obj actor = nullptr;
         if (spawn.SetArg(0, cls) && spawn.SetArg(1, t.bytes, sizeof t.bytes) && spawn.SetArg(2, uint8_t{0}) &&
@@ -1314,21 +1505,30 @@ std::vector<int> PlacePieces(const std::vector<Spawn>& pieces, const std::vector
             made.push_back(-1);
             continue;
         }
-        // the spawn's own scale isn't trusted (a paste leaves 1, measured): the whole transform the gizmo's way
-        SetTransformThroughEditor(actor, pieces[k].location, pieces[k].rotation, &pieces[k].scale);
+        // the spawn's own transform, when it isn't the one asked for (a paste leaves scale 1, measured): set the
+        // recorded way, inside the step, so redo puts the piece where it was placed
+        const Vec3 at = eng::Call(actor, "K2_GetActorLocation").ReturnAs<Vec3>();
+        const Vec3 scale = eng::Call(actor, "GetActorScale3D").ReturnAs<Vec3>();
+        const Rot turn = eng::Call(actor, "K2_GetActorRotation").ReturnAs<Rot>();
+        const Quat want = ToQuat(piece.rotation), got = ToQuat(turn);
+        const double dot = std::abs(want.x * got.x + want.y * got.y + want.z * got.z + want.w * got.w);
+        if (!Near(at, piece.location, 0.01) || !Near(scale, piece.scale, 0.0001) || dot < 0.9999999)
+            MoveRecorded(actor, piece.location, piece.rotation, &piece.scale);
         const int id = IdOf(actor);
         gKnown.insert(id);                                          // not a placement from the palette
         gFresh.erase(id);
+        gJustPlaced.push_back({eng::MakeWeak(actor), GetTickCount64()});
         made.push_back(id);
         actors.push_back(actor);
-        paints.push_back(k < materials.size() ? materials[k] : std::string());
+        paints.push_back(material);
     }
     gPlacingForPlugin = false;
     HoldRefreshes(false);
-    for (size_t k = 0; k < actors.size(); ++k)
-        if (!paints[k].empty() && eng::IsLive(actors[k])) SetMaterialOn(actors[k], paints[k], 0);
-    // one of the editor's groups, when named: the new pieces grabbed by their actors (Select by id misses them, they
-    // aren't in AllActors yet), grouped and named, then let go
+    if (!gNetworked)                                                // (SetMaterial isn't offered while editing together)
+        for (size_t k = 0; k < actors.size(); ++k)
+            if (paints[k] && eng::IsLive(actors[k])) SetMaterialOn(actors[k], paints[k], 0);
+    // one of the editor's groups, when named: the new pieces grabbed by their actors, grouped and named, then the
+    // player's own selection back
     if (!group.empty() && !actors.empty()) {
         HoldRefreshes(true);
         eng::Call(handler, "Deselect");
@@ -1340,8 +1540,12 @@ std::vector<int> PlacePieces(const std::vector<Spawn>& pieces, const std::vector
             }
         HoldRefreshes(false);
         GroupSelection(group);
-        eng::Call(handler, "Deselect");
+        if (selected.empty())
+            eng::Call(handler, "Deselect");
+        else
+            Select(selected);
     }
+    if (ownStep) EndUndoStep();
     return made;
 }
 
@@ -1531,6 +1735,17 @@ std::vector<int> SpawnPieces(const std::vector<Spawn>& pieces, bool drop, const 
         gKnown.insert(id);                                          // not placements from the palette
         gFresh.erase(id);
     }
+    // inside a plugin's undo step the handler lists them only once the step ends: the pieces matched above, which
+    // Resolve takes until then
+    if (gStepDepth > 0)
+        for (const ItemTransform& item : items) {
+            const int id = IdOf(item.actor);
+            if (std::find(made.begin(), made.end(), id) != made.end()) continue;
+            made.push_back(id);
+            gKnown.insert(id);
+            gFresh.erase(id);
+            gJustPlaced.push_back({eng::MakeWeak(item.actor), GetTickCount64()});
+        }
     // the paste order is the list's: each new actor appears and starts to fall a little after the one before, in a
     // wave along the line
     if (drop) {

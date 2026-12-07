@@ -271,8 +271,7 @@ void RoundCorners(Obj border, double radius) {
     if (roundingAt >= 0 && rounding.size == 1) border[roundingAt] = 0;
 }
 
-// A button's state brushes (WidgetStyle.Normal / Hovered / Pressed / Disabled) as plain rounded boxes, so its
-// background colour fills a rounded shape (a pill when the radius is half its height); hovered a little brighter.
+// A button's own padding (WidgetStyle.NormalPadding / PressedPadding) taken away, so its content fills it.
 void NoButtonPadding(Obj button) {
     if (!button) return;
     Obj cls = eng::ClassOf(button);
@@ -283,6 +282,8 @@ void NoButtonPadding(Obj button) {
     }
 }
 
+// A button's state brushes (WidgetStyle.Normal / Hovered / Pressed / Disabled) as plain rounded boxes, so its
+// background colour fills a rounded shape (a pill when the radius is half its height); hovered a little brighter.
 void RoundButton(Obj button, double radius) {
     if (!button) return;
     Obj cls = eng::ClassOf(button);

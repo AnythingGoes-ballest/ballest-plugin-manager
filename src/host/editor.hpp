@@ -31,6 +31,8 @@ struct Rot {                            // FRotator's order in memory
 };
 
 void Frame();                           // after game::Frame
+void AfterPlugins();                    // after plugins::Frame: a plugin's undo step left open is closed
+void CloseStepOf(int owner);            // a plugin stopped or unloaded: its open undo step is closed
 bool Open();                            // the track editor is running
 
 std::vector<int> Selection();

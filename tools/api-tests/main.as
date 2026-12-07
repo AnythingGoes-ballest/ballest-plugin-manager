@@ -3117,7 +3117,19 @@ void RegisterWorkshop()
 
 // --- editor ---------------------------------------------------------------------------------------------------------------------
 int piece = -1;
-array<int> uGroupPieces;         // the group test's pieces
+array<int> uGroupPieces;         // the pieces the undo step and group tests placed
+
+// The pieces a test placed (uGroupPieces) taken away, then the failure (if any) passed on: a failing test leaves nothing
+// on the map.
+string Cleanup(const string &in failure)
+{
+    array<string> noClasses;
+    array<double> noTransforms;
+    if (uGroupPieces.length() > 0)
+        Editor::ReplacePieces(uGroupPieces, noClasses, noTransforms);
+    uGroupPieces.resize(0);
+    return failure;
+}
 int choice = -1;
 
 void RegisterEditor()
@@ -3300,11 +3312,30 @@ void RegisterEditor()
             array<double> transforms = {x, y, z + 7000, 0, 0, 0, 1, 1, 1, x + 1500, y, z + 7000, 0, 45, 0, 1, 2, 1};
             array<string> materials = {red, ""};
             array<int>@ made = Editor::PlacePieces(classes, transforms, materials);
-            if (made.length() == 2)
-                Editor::SetMaterial(made[1], blue);
+            // inside the step: the second piece painted by its id (the editor lists it only once the step ends), and
+            // what the editor's library doesn't have refused
+            bool painted = made.length() == 2 && made[1] >= 0 && Editor::SetMaterial(made[1], blue);
+            bool notLibrary = made.length() == 2 && made[1] >= 0 && !Editor::SetMaterial(made[1], "/Game/Art/Materials/Masters/M_Glass.M_Glass");
+            array<string> notPiece = {"/Script/Engine.PointLight"};
+            array<double> one = {x, y, z + 7000, 0, 0, 0, 1, 1, 1};
+            array<int>@ refused = Editor::PlacePieces(notPiece, one, materials);
             Editor::EndUndoStep();
+            array<int> placed;
+            for (uint i = 0; i < made.length(); i++)
+                if (made[i] >= 0)
+                    placed.insertLast(made[i]);
+            for (uint i = 0; i < refused.length(); i++)
+                if (refused[i] >= 0)
+                    placed.insertLast(refused[i]);
+            uGroupPieces = placed;          // taken away if anything fails
             if (made.length() != 2 || made[0] < 0 || made[1] < 0)
-                return "Editor::PlacePieces placed " + made.length() + " of 2";
+                return Cleanup("Editor::PlacePieces placed " + placed.length() + " of 2");
+            array<string> c = {Is(painted, "Editor::SetMaterial false for a piece placed in the same step"),
+                               Is(notLibrary, "Editor::SetMaterial took a material that isn't the editor's library's"),
+                               Is(refused.length() == 1 && refused[0] == -1, "Editor::PlacePieces placed a class that isn't a piece")};
+            string result = All(c);
+            if (result != "")
+                return Cleanup(result);
             id1 = made[0];
             id3 = made[1];
             t0 = Host::Time();
@@ -3325,7 +3356,7 @@ void RegisterEditor()
                                Near(yaw, 45, "Editor::PlacePieces: the second piece's yaw", 0.01)};
             string result = All(c);
             if (result != "")
-                return result;
+                return Cleanup(result);
             Editor::Undo();                 // the whole step in one undo
             t0 = Host::Time();
             step = 2;
@@ -3336,7 +3367,10 @@ void RegisterEditor()
             if (Elapsed() < 1)
                 return WAIT;
             if (int(Editor::Pieces().length()) != id2)
-                return "Editor::BeginUndoStep: one Editor::Undo left " + Editor::Pieces().length() + " pieces, want " + id2;
+            {
+                Editor::Redo();             // (back as they were, then taken away)
+                return Cleanup("Editor::BeginUndoStep: one Editor::Undo left " + Editor::Pieces().length() + " pieces, want " + id2);
+            }
             Editor::Redo();
             t0 = Host::Time();
             step = 3;
@@ -3347,7 +3381,7 @@ void RegisterEditor()
             if (Elapsed() < 1)
                 return WAIT;
             if (int(Editor::Pieces().length()) != id2 + 2)
-                return "Editor::BeginUndoStep: one Editor::Redo gave " + Editor::Pieces().length() + " pieces, want " + (id2 + 2);
+                return Cleanup("Editor::BeginUndoStep: one Editor::Redo gave " + Editor::Pieces().length() + " pieces, want " + (id2 + 2));
             Editor::Undo();                 // the map as it was
             t0 = Host::Time();
             step = 4;
@@ -3355,7 +3389,9 @@ void RegisterEditor()
         }
         if (Elapsed() < 1)
             return WAIT;
-        return Is(int(Editor::Pieces().length()) == id2, "Editor::Undo after the redo left " + Editor::Pieces().length() + " pieces, want " + id2);
+        if (int(Editor::Pieces().length()) != id2)
+            return Cleanup("Editor::Undo after the redo left " + Editor::Pieces().length() + " pieces, want " + id2);
+        return "";
     });
     Add("editor", "Editor groups", "Editor::GroupSelection,Editor::NameSelectionGroup,Editor::SelectionGroupName", function() {
         const string cube = "/Game/LevelEditor/PackageAssets/MultiplayerLevelEditor/ExampleObjects/BallestPieces/BP_Prim_Cube.BP_Prim_Cube_C";
@@ -3368,38 +3404,46 @@ void RegisterEditor()
             array<double> together = {x, y, z + 9000, 0, 0, 0, 1, 1, 1, x + 1500, y, z + 9000, 0, 0, 0, 1, 1, 1};
             array<double> apart = {x, y + 1500, z + 9000, 0, 0, 0, 1, 1, 1, x + 1500, y + 1500, z + 9000, 0, 0, 0, 1, 1, 1};
             array<string> none;
-            array<int>@ grouped = Editor::PlacePieces(classes, together, none, "api group");
+            array<int>@ grouped = Editor::PlacePieces(classes, together, none, "ApiGroup");
             array<int>@ loose = Editor::PlacePieces(classes, apart, none);
-            if (grouped.length() != 2 || loose.length() != 2)
-                return "Editor::PlacePieces placed " + (grouped.length() + loose.length()) + " of 4";
-            array<int> all = {grouped[0], grouped[1], loose[0], loose[1]};
+            array<int> all;
+            for (uint i = 0; i < grouped.length(); i++)
+                if (grouped[i] >= 0)
+                    all.insertLast(grouped[i]);
+            for (uint i = 0; i < loose.length(); i++)
+                if (loose[i] >= 0)
+                    all.insertLast(loose[i]);
             uGroupPieces = all;
+            if (all.length() != 4)
+                return Cleanup("Editor::PlacePieces placed " + all.length() + " of 4");
             t0 = Host::Time();
             step = 1;
             return WAIT;
         }
         if (Elapsed() < 1)
             return WAIT;
-        array<int> grouped = {uGroupPieces[0], uGroupPieces[1], uGroupPieces[2], uGroupPieces[3]};
-        array<int> one = {uGroupPieces[0]};
-        Editor::Select(one);
+        // a group is named and renamed with all of its pieces selected (as the editor selects a group)
+        array<int> both = {uGroupPieces[0], uGroupPieces[1]};
+        Editor::Select(both);
         string placedName = Editor::SelectionGroupName();
-        bool renamed = Editor::NameSelectionGroup("api group renamed");
+        bool renamed = Editor::NameSelectionGroup("ApiGroupRenamed");
         string renamedName = Editor::SelectionGroupName();
+        bool tooLong = !Editor::NameSelectionGroup("ANameFarLongerThanAnyGroupNameMayBeWhichIsPastSixtyFourCharactersLong");
+        bool spaced = !Editor::NameSelectionGroup("api group");
         // the two placed on their own, grouped through the selection
         array<int> pair = {uGroupPieces[2], uGroupPieces[3]};
         Editor::Select(pair);
-        bool groupedAgain = Editor::GroupSelection("api pair");
+        bool groupedAgain = Editor::GroupSelection("ApiPair");
         string pairName = Editor::SelectionGroupName();
         array<int> nothing;
         Editor::Select(nothing);
         string noneName = Editor::SelectionGroupName();
-        array<string> noClasses;
-        array<double> noTransforms;
-        Editor::ReplacePieces(grouped, noClasses, noTransforms);
-        array<string> c = {Is(placedName == "api group", "Editor::PlacePieces with a group / SelectionGroupName: '" + placedName + "', want 'api group'"),
-                           Is(renamed && renamedName == "api group renamed", "Editor::NameSelectionGroup: '" + renamedName + "'"),
-                           Is(groupedAgain && pairName == "api pair", "Editor::GroupSelection: '" + pairName + "', want 'api pair'"),
+        Cleanup("");
+        array<string> c = {Is(placedName == "ApiGroup", "Editor::PlacePieces with a group / SelectionGroupName: '" + placedName + "', want 'ApiGroup'"),
+                           Is(renamed && renamedName == "ApiGroupRenamed", "Editor::NameSelectionGroup: '" + renamedName + "'"),
+                           Is(tooLong, "Editor::NameSelectionGroup took a name over 64 characters"),
+                           Is(spaced, "Editor::NameSelectionGroup took a name with a space (the editor allows letters and digits only)"),
+                           Is(groupedAgain && pairName == "ApiPair", "Editor::GroupSelection: '" + pairName + "', want 'ApiPair'"),
                            Is(noneName == "", "Editor::SelectionGroupName with nothing selected: '" + noneName + "'")};
         return All(c);
     });
