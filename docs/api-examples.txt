@@ -1170,6 +1170,24 @@ window.SetCardStyle(title, 0, 0, 0, 0, 0, 2);
 window.AddText("local only", 19);
 window.EndCard();
 
+== UI::Button.SetIconFill
+With `true`, an icon button's picture covers the whole button: drawn at the button's `SetSize`, with no padding
+round it (without it, a picture is 60% of the button's height, in its middle). For swatches and thumbnails. Requires
+host 0.39.0.
+--
+UI::Button@ swatch = window.AddIconButton("/Game/Some/Texture.Texture");
+swatch.SetSize(48, 30);
+swatch.SetIconFill(true);
+
+== UI::Button.SetIconInset
+With `SetIconFill`, draws the picture that many pixels in from the button's edges, so the button's colour
+(`SetBackground`) shows round it as a frame: a way to mark the picked one of a row of swatches. 0 (the default) covers
+the button. Requires host 0.39.0.
+--
+swatch.SetIconFill(true);
+swatch.SetIconInset(picked ? 3 : 0);
+swatch.SetBackground(0.434f, 0.839f, 0, 1);     // the frame
+
 == UI::Button.SetTooltip
 The text shown when the cursor rests on the button, such as an icon button's full name. Requires host 0.33.0.
 --
@@ -1935,6 +1953,107 @@ How many undo and redo steps the editor has run, however they were started (its 
 int before = Editor::HistoryMoves();
 // ... later
 bool stepped = Editor::HistoryMoves() != before;
+
+== Editor::BeginUndoStep
+Starts one step of the editor's undo history: everything the plugin changes until `Editor::EndUndoStep` (pieces
+spawned, prefabs, deletes, and moves made with `SetLocation`, `SetRotation` or `RotatePieces`) is undone by one
+Ctrl+Z and redone by one Ctrl+Y. Nested calls share the outermost step. The step is your plugin's: another plugin
+can't join or end it (its `BeginUndoStep` is false while yours is open). A step left open is closed as soon as the
+frame's plugin code has run, so end it in the same callback. New pieces' ids (from `PlacePieces` or `SpawnPieces`)
+work at once inside the step, though `Editor::Pieces` lists them only once it ends. False outside the editor and in a
+test run. Requires host 0.39.0.
+--
+Editor::BeginUndoStep("Add floor");
+// ... spawn, delete and move pieces
+Editor::EndUndoStep();
+
+== Editor::PlacePieces
+Places pieces the way the editor's palette does, all in one step of the editor's undo history (inside
+`Editor::BeginUndoStep`, part of that step): one piece class path each (a piece of the editor's palette, a subclass of
+BP_BaseItem_C), and for each nine numbers in `transforms` (x, y, z, pitch, yaw, roll, scale x, y, z). `materials`,
+when given, has a material path per piece from the editor's library (`Editor::PaletteMaterials`; "" keeps the
+piece's own). With a `group` name (1 to 64 letters A-Z and digits 0-9, as the editor allows), the new pieces become
+one of the editor's groups with that name; the player's selection is kept. Returns the new pieces' ids, which work at once (with `SetMaterial`, `Select`,
+moves), -1 for one that wasn't placed: a class that isn't a piece, a material that isn't the library's, a transform
+that isn't finite. 500 pieces a call at most. Not while editing together as a joiner, nor in a test run. Requires
+host 0.39.0.
+--
+array<string> classes = {"/Game/LevelEditor/PackageAssets/MultiplayerLevelEditor/ExampleObjects/BallestPieces/BP_Prim_Cube.BP_Prim_Cube_C"};
+array<double> transforms = {0, 0, 500, 0, 0, 0, 2, 2, 0.1};
+array<string> materials = {"/Game/Art/Materials/Environment/Materials/Instances_2/MI_Env_Red_Smooth.MI_Env_Red_Smooth"};
+array<int>@ made = Editor::PlacePieces(classes, transforms, materials);
+
+== Editor::SetMaterial
+Sets one material slot of a piece (slot 0 by default) the way the Details panel does, recorded in the editor's undo
+history. Only a material of the editor's library, by its path as `Editor::PaletteMaterials` gives it: what a player can
+apply by hand. False if the piece isn't found or the material isn't the library's, while editing together, and in a
+test run. Requires host 0.39.0.
+--
+Editor::SetMaterial(piece, "/Game/Art/Materials/Environment/Materials/Instances_2/MI_Env_Blue_Smooth.MI_Env_Blue_Smooth");
+
+== Editor::GroupSelection
+Groups the selected pieces, as the editor's Group button does, and names the group when a name is given (1 to 64
+letters A-Z and digits 0-9: the editor refuses spaces and other characters). Groups are saved with the map. Not while editing together as a joiner, nor in a test run.
+Requires host 0.39.0.
+--
+Editor::Select(frame);
+Editor::GroupSelection("Tower1Floor3");
+
+== Editor::NameSelectionGroup
+Renames the selected group: 1 to 64 letters A-Z and digits 0-9 (the editor refuses spaces and other characters).
+False for any other name, when the selection isn't one group (select all of its pieces), while editing together as a
+joiner, and in a test run. Requires host 0.39.0.
+--
+Editor::NameSelectionGroup("Tower1Floor4");
+
+== Editor::SelectionGroupName
+The selected group's name, or "" when the selection isn't a named group. Requires host 0.39.0.
+--
+string group = Editor::SelectionGroupName();
+if (group.findFirst("Tower") == 0)
+    Log::Info("a tower piece: " + group);
+
+== Editor::GetMaterial
+The material a piece shows (slot 0 unless another is given), by its asset name, such as "MI_Env_Red_Smooth", or ""
+when there is none. Requires host 0.39.0.
+--
+if (Editor::GetMaterial(piece) == "MI_Env_Red_Smooth")
+    Log::Info("a red piece");
+
+== Editor::PaletteMaterials
+The editor's material library, as its Details panel offers it: one line per material,
+"category|material path|r|g|b|preview|surface|bumps", where r, g and b are the colour the panel shows for it (linear,
+0 to 1), bumps is the path of its normal map ("" if none),
+preview is the path of its preview picture and surface the path of a texture the material draws with (a normal
+map only when it has no other, given as "bump:<path>"); either is "" when there is none, and both can be shown with
+AddImage or AddIconButton (without the "bump:").
+Categories and their colours come in the library's order. Empty outside the editor. Requires host 0.39.0.
+--
+array<string>@ palette = Editor::PaletteMaterials();
+for (uint i = 0; i < palette.length(); i++)
+{
+    array<string>@ f = palette[i].split("|");
+    Log::Info(f[0] + ": " + f[1]);
+}
+
+== Editor::GreyTexture
+A game texture as a grey picture file, for showing it tinted in any colour (a UI picture can only be multiplied by a
+colour, so a texture with colours of its own, such as a normal map, can't be tinted true). Ordinary textures become
+their brightness; with `bumps`, a normal map becomes how far the surface tilts (grooves dark, flat light). The file
+is saved once in the host's cache folder; returns its path, or "" if it couldn't be made or the path isn't a texture.
+Each new picture waits for the graphics card, so a session makes 128 at most. Requires host 0.39.0.
+--
+string grey = Editor::GreyTexture("/Game/Art/Materials/Textures/T_Tiles_N.T_Tiles_N", true);
+if (grey != "")
+{
+    swatch.icon = grey;
+    swatch.SetTextColor(0.78f, 0.07f, 0.06f, 1);     // red tiles
+}
+
+== Editor::EndUndoStep
+Ends the step `Editor::BeginUndoStep` started (only your plugin's own step). Requires host 0.39.0.
+--
+Editor::EndUndoStep();
 
 == Editor::DuplicateSelection
 Copies the selected pieces in place and returns the copies, which are left selected.

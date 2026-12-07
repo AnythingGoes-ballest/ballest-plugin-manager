@@ -119,14 +119,22 @@ Obj BuildIconButton(Obj tree, Widget& item) {
     if (cogBox && cog) {
         // a picture of the plugin's own (a .png file named as the icon) is as tall as the play icon
         const float side = sized ? item.iconH * 0.6f : 20.0f;
-        eng::Call(cogBox, "SetWidthOverride", side);
-        eng::Call(cogBox, "SetHeightOverride", side);
+        // SetIconFill: the picture covers the whole button (its size, no padding around it)
+        const bool fill = sized && item.iconFill;
+        // (SetIconInset: that far in from the edges, the button's colour round it as a frame)
+        const float inset = fill ? std::max(0.0f, std::min(item.iconInset, std::min(item.iconW, item.iconH) / 2 - 1)) : 0;
+        eng::Call(cogBox, "SetWidthOverride", fill ? item.iconW - 2 * inset : side);
+        eng::Call(cogBox, "SetHeightOverride", fill ? item.iconH - 2 * inset : side);
         w::AddChild(cogBox, cog);
         item.iconPicture = eng::MakeWeak(cog);
     }
     for (Obj icon : {pause, play, down, up, cogBox}) w::AddToOverlay(overlay, icon, w::kAlignCenter, w::kAlignCenter, {0, 0, 0, 0});
     w::AddChild(frame, overlay);
-    w::AddChild(button, frame);
+    Obj frameSlot = w::AddChild(button, frame);
+    if (item.iconW > 0 && item.iconH > 0 && item.iconFill) {
+        if (frameSlot) eng::Call(frameSlot, "SetPadding", w::Margin{0, 0, 0, 0});
+        w::NoButtonPadding(button);
+    }
     item.main = eng::MakeWeak(button);
     item.iconA = eng::MakeWeak(play);
     item.iconB = eng::MakeWeak(pause);

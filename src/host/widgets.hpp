@@ -61,6 +61,7 @@ Obj Block(Obj outer, float width, float height, Color c);          // a solid re
 // when it is built).
 void RoundCorners(Obj border, double radius);
 void RoundButton(Obj button, double radius);
+void NoButtonPadding(Obj button);                                     // its style's padding round its contents: none
 
 // A new, empty on-screen widget of its own (a UserWidget owned by the player controller) whose root is a
 // CanvasPanel. Fill it, then AddToViewport with a z-order: higher is drawn in front. False if it could not be made.

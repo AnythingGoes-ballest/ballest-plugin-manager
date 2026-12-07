@@ -140,6 +140,7 @@ void HostFrame(float dt) {
     manager::Frame();               // the plugin manager window (after ui: it sets the typing widget over windows')
     registry::Frame();              // installs and removals land between frames of plugin code
     plugins::Frame(dt);
+    editor::AfterPlugins();         // a plugin's undo step still open is closed before the game's next tick
     testchannel::Frame();
 }
 

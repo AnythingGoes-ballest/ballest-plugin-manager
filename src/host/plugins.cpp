@@ -190,6 +190,7 @@ void Stop(Plugin& p, const std::string& why) {
     ui::HideOwner(index);
     game::RequestCursor(index, false);
     together::PluginStopped(index);     // a session its plugin no longer runs ends (its windows are gone)
+    editor::CloseStepOf(index);         // and an undo step it left open
     together::PluginMessagesStopped(p.id);
 }
 
@@ -501,6 +502,7 @@ void Release(size_t i) {
     game::RequestCursor(static_cast<int>(i), false);
     leaderboard::RemoveOwner(static_cast<int>(i));
     editor::RemoveOwner(static_cast<int>(i));
+    editor::CloseStepOf(static_cast<int>(i));
     tracks::RemoveOwner(static_cast<int>(i));
     race::RemoveOwner(static_cast<int>(i));
     createpage::RemoveOwner(static_cast<int>(i));
