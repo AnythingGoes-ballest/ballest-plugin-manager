@@ -4331,7 +4331,7 @@ void RegisterLocalMapsNetSources()
         int asNew = Tracks::InstallLocalMapAs("apitest_as.balledit", "Map_LevelEditorMain&apitest as_AnythingGoes.balledit");
         int asAgain = Tracks::InstallLocalMapAs("apitest_as.balledit", "Map_LevelEditorMain&apitest as_AnythingGoes.balledit");
         int asPublished = Tracks::InstallLocalMapAs("apitestpub_as.balledit", "Map_LevelEditorMain&apitest aspub_AnythingGoes.balledit");
-        int asBadTarget = Tracks::InstallLocalMapAs("apitest_as.balledit", "..\Map_LevelEditorMain&x_AnythingGoes.balledit");
+        int asBadTarget = Tracks::InstallLocalMapAs("apitest_as.balledit", "..\\Map_LevelEditorMain&x_AnythingGoes.balledit");
         string asBadTargetState = Tracks::OpenState();
         int asNotMap = Tracks::InstallLocalMapAs("apitest_as.balledit", "notamap.txt");
         bool missing = Tracks::OpenLocal("no such map of the api tests");
