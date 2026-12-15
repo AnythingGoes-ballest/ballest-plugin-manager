@@ -3732,7 +3732,7 @@ void RegisterEditor()
                            CurveInWorld(data, points, x + 2000, y + 300, z + 11000, 20, 90),
                            Is(tubeSockets.findFirst("\"Entrance\"") >= 0 && tubeSockets.findFirst("\"Exit\"") >= 0, "Editor::Sockets of a tube has no Entrance and Exit: '" + tubeSockets + "'"),
                            EndsNear(tubeSockets, x + 4000, y, z + 11000, 3000),
-                           Is(cubeSockets.findFirst("[") == 0, "Editor::Sockets of a cube isn't a list: '" + cubeSockets + "'"),
+                           Is(cubeSockets == "[]", "Editor::Sockets of a cube (no named points) isn't \"[]\": '" + cubeSockets + "'"),
                            Is(Editor::Sockets(-5) == "" && Editor::CurveData(-5) == "" && Editor::ItemName(-5) == "", "Editor:: item reads of a non-piece not empty"),
                            Is(name.length() < 200, "Editor::ItemName: '" + name + "'")};
         return Cleanup(All(c));
@@ -4515,25 +4515,50 @@ void RegisterLocalMapsNetSources()
         array<string> c = {Is(solid, "Draw::Collide false in the editor of an unpublished map"), Is(off, "Draw::Collide(false) false")};
         return All(c);
     });
+    // Pieces of its own in a material no other piece of the map has, deselected (so on Ballest 0.4.3 they go dormant)
+    // before they're hidden: every one of them is counted, and given back by ShowAll.
     Add("editor", "Editor pieces hidden by material", "Editor::HideByMaterial,Editor::ShowAll", function() {
-        if (Editor::HideByMaterial("/Game/NoSuch/M_NoSuch") != 0 || Editor::HideByMaterial("") != 0)
-            return "Editor::HideByMaterial hid pieces for a material no piece has";
-        // materials the game's own pieces use (checkpoint strips' lights and glow, the empty collision material)
-        array<string> candidates = {"/Game/Art/Materials/Masters/M_CheckpointLight", "/Game/Art/Materials/VFX/M_CheckpointPreGlow",
-                                    "/Game/Art/Materials/Masters/M_Empty"};
-        int hidden = 0;
-        string used = "";
-        for (uint i = 0; i < candidates.length() && hidden == 0; i++)
+        const string cube = "/Game/LevelEditor/PackageAssets/MultiplayerLevelEditor/ExampleObjects/BallestPieces/BP_Prim_Cube.BP_Prim_Cube_C";
+        const string red = "/Game/Art/Materials/Environment/Materials/Instances_2/MI_Env_Red_Smooth.MI_Env_Red_Smooth";
+        if (step == 0)
         {
-            hidden = Editor::HideByMaterial(candidates[i]);
-            used = candidates[i];
+            if (Editor::HideByMaterial("/Game/NoSuch/M_NoSuch") != 0 || Editor::HideByMaterial("") != 0)
+                return "Editor::HideByMaterial hid pieces for a material no piece has";
+            id2 = 0;                                // the map's own red pieces, if any
+            array<int>@ all = Editor::Pieces();
+            for (uint i = 0; i < all.length(); i++)
+                for (int k = 0; k < 4; k++)
+                    if (Editor::GetMaterial(all[i], k) == red)
+                    {
+                        id2++;
+                        break;
+                    }
+            double x, y, z;
+            Editor::GetLocation(piece, x, y, z);
+            array<string> classes = {cube, cube, cube};
+            array<double> transforms = {x, y + 3000, z + 12000, 0, 0, 0, 1, 1, 1, x + 1500, y + 3000, z + 12000, 0, 0, 0, 1, 1, 1,
+                                        x + 3000, y + 3000, z + 12000, 0, 0, 0, 1, 1, 1};
+            array<string> materials = {red, red, red};
+            array<int>@ made = Editor::PlacePieces(classes, transforms, materials);
+            uGroupPieces = made;
+            if (made.length() != 3 || made.find(-1) >= 0)
+                return Cleanup("Editor::PlacePieces placed " + made.length());
+            array<int> none;
+            Editor::Select(none);
+            t0 = Host::Time();
+            step = 1;
+            return WAIT;
         }
-        if (hidden == 0)
-            return "SKIP: no piece of the editor's map uses any of the materials tried";
+        if (Elapsed() < 1)
+            return WAIT;
+        int hidden = Editor::HideByMaterial(red);
+        int again = Editor::HideByMaterial(red);
         int shown = Editor::ShowAll();
-        array<string> c = {Is(shown > 0 && Editor::ShowAll() == 0, "Editor::ShowAll showed " + shown + " after " + hidden + " pieces were hidden (" + used + "), then not 0")};
-        return All(c);
-    });
+        array<string> c = {Near(hidden, id2 + 3, "Editor::HideByMaterial of the red pieces (3 placed, " + id2 + " on the map)", 0),
+                           Near(again, hidden, "Editor::HideByMaterial again (counts them again)", 0),
+                           Is(shown > 0 && Editor::ShowAll() == 0, "Editor::ShowAll showed " + shown + " after " + hidden + " pieces were hidden, then not 0")};
+        return Cleanup(All(c));
+    }, 10);
     Add("editor", "Race local records of the player's own map", "Race::LocalRecordTime,Race::ClearLocalRecord,Race::SuppressLocalRecords", function() {
         string name = Editor::MapName();
         if (name == "")

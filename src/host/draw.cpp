@@ -349,12 +349,13 @@ bool Effect(const std::string& system, double x, double y, double z, double scal
     Obj asset = system.empty() ? nullptr : cosmetics::LoadAsset(eng::Widen(system));
     Obj controller = game::PlayerController();
     if (!asset || !controller) return false;
-    // Up along the normal: pitch and roll from it (yaw left as it is).
+    // Up along the normal: pitch and roll from it (yaw left as it is). An actor's up at yaw 0 is
+    // (-cos roll sin pitch, sin roll, cos roll cos pitch) (measured: the spawned effect's up for 1,0,0 / 0,1,0 / 1,0,1).
     const double len = std::sqrt(nx * nx + ny * ny + nz * nz);
     Rot rot{0, 0, 0};
     if (len > 0) {
-        rot.pitch = std::atan2(nx / len, nz / len) * 57.29577951308232;
-        rot.roll = -std::atan2(ny / len, std::sqrt(nx * nx + nz * nz) / len) * 57.29577951308232;
+        rot.pitch = std::atan2(-nx / len, nz / len) * 57.29577951308232;
+        rot.roll = std::atan2(ny / len, std::sqrt(nx * nx + nz * nz) / len) * 57.29577951308232;
     }
     Obj lib = eng::FindCdo("NiagaraFunctionLibrary");
     eng::Params p(eng::FunctionOn(lib, "SpawnSystemAtLocation"));
@@ -365,7 +366,8 @@ bool Effect(const std::string& system, double x, double y, double z, double scal
     p.Set("Scale", Vec3d{scale, scale, scale});
     p.Set("bAutoDestroy", uint8_t{1});
     p.Set("bAutoActivate", uint8_t{1});
-    return eng::Invoke(lib, p) && p.ReturnObj();
+    const bool ok = eng::Invoke(lib, p) && p.ReturnObj();
+    return ok;
 }
 
 namespace {
