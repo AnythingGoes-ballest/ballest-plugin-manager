@@ -1,3 +1,4 @@
+#include <functional>
 #include "testchannel.hpp"
 
 #include <windows.h>
@@ -110,8 +111,11 @@ std::vector<eng::Obj> Instances(const std::string& className, const std::string&
     }
     std::vector<eng::Obj> out;
     eng::Obj cls = eng::FindClass(className);
+    // a filter naming "Default__" takes the class default object too (a function library has no other instance)
+    bool defaults = false;
+    for (const auto& part : parts) defaults = defaults || part.find("Default__") != std::string::npos;
     eng::ForEachObject([&](eng::Obj o) {
-        if (!eng::IsA(o, cls) || eng::IsDefaultObject(o)) return true;
+        if (!eng::IsA(o, cls) || (eng::IsDefaultObject(o) && !defaults)) return true;
         const std::string path = eng::PathOf(o);
         for (const auto& part : parts)
             if (path.find(part) == std::string::npos) return true;
@@ -981,6 +985,68 @@ void Props(const std::string& className, const std::string& filter) {
     }
 }
 
+// "uitree <Class> [filter]": the widget tree of the first live (not default) instance of a class, one line a widget:
+// depth, class, name, visibility (0 visible ... 4 self-hit-test-invisible), into user widgets' own trees. For measuring
+// the game's UI.
+void UiTree(const std::string& className, const std::string& filter, const std::string& startName) {
+    const auto list = Instances(className, filter);
+    if (list.empty()) return Report("no instance of " + className);
+    std::string out;
+    int lines = 0;
+    std::function<void(eng::Obj, int)> walk = [&](eng::Obj w, int depth) {
+        if (!w || depth > 40 || lines > 1500) return;
+        uint8_t vis = 255;
+        eng::ReadBytes(w, "Visibility", &vis, 1);
+        out += "\n" + std::string(static_cast<size_t>(depth) * 2, ' ') + eng::ObjName(eng::ClassOf(w)) + " " + eng::ObjName(w) + " v" + std::to_string(vis);
+        ++lines;
+        if (eng::FindProp(eng::ClassOf(w), "WidgetTree")) {
+            eng::Obj tree = eng::ReadObj(w, "WidgetTree");
+            if (eng::Obj root = tree ? eng::ReadObj(tree, "RootWidget") : nullptr) walk(root, depth + 1);
+        }
+        if (eng::FunctionOn(w, "GetChildrenCount")) {
+            const int32_t n = eng::Call(w, "GetChildrenCount").ReturnAs<int32_t>(0);
+            for (int32_t i = 0; i < n && i < 200; ++i) walk(eng::Call(w, "GetChildAt", i).ReturnObj(), depth + 1);
+        } else if (eng::FindProp(eng::ClassOf(w), "Content") && eng::FunctionOn(w, "GetContent")) {
+            walk(eng::Call(w, "GetContent").ReturnObj(), depth + 1);
+        }
+        for (const char* slot : {"HeaderContent", "BodyContent"})          // an ExpandableArea's two parts
+            if (eng::FindProp(eng::ClassOf(w), slot)) walk(eng::ReadObj(w, slot), depth + 1);
+    };
+    // "uitree <Class> <filter> <widget name>": from that widget of the instance's tree down
+    eng::Obj start = list.front();
+    if (!startName.empty())
+        if (eng::Obj tree = eng::FindProp(eng::ClassOf(start), "WidgetTree") ? eng::ReadObj(start, "WidgetTree") : nullptr)
+            eng::ForEachObject([&](eng::Obj o) {
+                if (eng::ObjName(o) != startName || eng::OuterOf(o) != tree) return true;
+                start = o;
+                return false;
+            });
+    walk(start, 0);
+    Report("uitree " + eng::PathOf(list.front()) + ":" + out);
+}
+
+// "whotext <text>": every live TextBlock (and subclass) showing that text, by path. For measuring the game's UI.
+void WhoText(const std::string& want) {
+    eng::Obj cls = eng::FindClass("TextBlock"), lib = eng::FindCdo("KismetTextLibrary");
+    if (!cls || !lib || want.empty()) return Report("whotext: nothing to look for");
+    std::string out;
+    int n = 0;
+    eng::ForEachObject([&](eng::Obj o) {
+        if (!eng::IsA(o, cls) || eng::IsDefaultObject(o) || n >= 20) return true;
+        size_t size = 0;
+        const eng::Params text = eng::Call(o, "GetText");
+        const uint8_t* t = text.Return(&size);
+        eng::Params conv(eng::FunctionOn(lib, "Conv_TextToString"));
+        if (!t || !conv.SetArg(0, t, size) || !eng::Invoke(lib, conv)) return true;
+        const uint8_t* r = conv.Return();
+        if (!r || eng::ReadFString(r).find(want) == std::string::npos) return true;
+        out += "\n" + eng::PathOf(o);
+        ++n;
+        return true;
+    });
+    Report("whotext '" + want + "': " + std::to_string(n) + out);
+}
+
 void Find(const std::string& fragment) {
     int shown = 0;
     eng::ForEachObject([&](eng::Obj o) {
@@ -1587,6 +1653,8 @@ void Run(const std::string& cmd) {
          }},
         {"props", [](const Args& a, const std::string&) { Props(Arg(a, 1), Arg(a, 2)); }},
         {"find", [](const Args& a, const std::string&) { Find(Arg(a, 1)); }},
+        {"whotext", [](const Args&, const std::string& c) { WhoText(c.size() > 8 ? c.substr(8) : ""); }},
+        {"uitree", [](const Args& a, const std::string&) { UiTree(Arg(a, 1), Arg(a, 2) == "-" ? "" : Arg(a, 2), Arg(a, 3)); }},
         {"objects", [](const Args&, const std::string&) {          // objects: UObjects held now (garbage not yet
              int held = 0;                                           // collected included), and the table's size
              const int size = eng::NumObjects();

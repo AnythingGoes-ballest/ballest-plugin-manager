@@ -645,6 +645,10 @@ bool EditorSetMaterial(int id, const std::string& material, int slot) {
     return editor::SetMaterial(id, material, slot);
 }
 std::string EditorMaterialName(int id, int slot) { return editor::MaterialName(id, slot); }
+std::string EditorItemName(int id) { plugins::GameWork work; return editor::ItemName(id); }
+std::string EditorCurveData(int id) { plugins::GameWork work; return editor::CurveData(id); }
+std::string EditorCurvePoints(int id) { plugins::GameWork work; return editor::CurvePoints(id); }
+std::string EditorSockets(int id) { plugins::GameWork work; return editor::Sockets(id); }
 std::string EditorGreyTexture(const std::string& path, bool bumps) {
     plugins::GameWork work;
     return editor::GreyTexture(path, bumps);
@@ -1250,6 +1254,10 @@ void RegisterEditor() {
     Global("bool NameSelectionGroup(const string &in)", asFUNCTION(EditorNameSelectionGroup));
     Global("string SelectionGroupName()", asFUNCTION(EditorSelectionGroupName));
     Global("string GetMaterial(int, int slot = 0)", asFUNCTION(EditorMaterialName));
+    Global("string ItemName(int)", asFUNCTION(EditorItemName));
+    Global("string CurveData(int)", asFUNCTION(EditorCurveData));
+    Global("string CurvePoints(int)", asFUNCTION(EditorCurvePoints));
+    Global("string Sockets(int)", asFUNCTION(EditorSockets));
     Global("array<string>@ PaletteMaterials()", asFUNCTION(EditorPaletteMaterials));
     Global("string GreyTexture(const string &in, bool bumps = false)", asFUNCTION(EditorGreyTexture));
     Global("array<int>@ SpawnPieces(const array<string>@ classes, const array<double>@ transforms, bool drop = false)",

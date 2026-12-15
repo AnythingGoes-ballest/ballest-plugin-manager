@@ -2020,6 +2020,42 @@ when there is none. Requires host 0.39.0.
 if (Editor::GetMaterial(piece) == "MI_Env_Red_Smooth")
     Log::Info("a red piece");
 
+== Editor::ItemName
+A piece's own name, as the editor shows and saves it (the game's item names, from Ballest 0.4.3), or "" when it has
+none or the game is older. Requires host 0.40.0.
+--
+string name = Editor::ItemName(piece);
+if (name != "")
+    Log::Info("piece " + piece + " is called " + name);
+
+== Editor::CurveData
+A Mesh Curve piece's own definition: the JSON the editor saves with the map (its points, any tangents, the bent piece
+and its materials), or "" for any other piece. Read only. Requires host 0.40.0.
+--
+string data = Editor::CurveData(piece);
+if (data != "")
+    Log::Info("a mesh curve: " + data);
+
+== Editor::CurvePoints
+A Mesh Curve piece's points in the world, from the curve it is built along:
+{"closed":bool,"points":[{"location":[x,y,z],"rotation":[pitch,yaw,roll],"arrive":[x,y,z],"leave":[x,y,z]}]},
+where arrive and leave are the tangents at the point. The first and last points are the curve's ends. "" for any other
+piece. Read only. Requires host 0.40.0.
+--
+string points = Editor::CurvePoints(piece);
+if (points != "")
+    Log::Info("curve points: " + points);
+
+== Editor::Sockets
+A piece's named points in the world: its meshes' sockets, each {"name","location":[x,y,z],"rotation":[pitch,yaw,roll]}
+in a JSON list. A tube piece's Entrance and Exit are its ends as the Tube Builder joins them, and the editor's named
+pivots come from these points. "[]" when the piece has none, "" when the id isn't a piece. Read only. Requires host
+0.40.0.
+--
+string sockets = Editor::Sockets(piece);
+if (sockets.findFirst("\"Exit\"") >= 0)
+    Log::Info("a tube end: " + sockets);
+
 == Editor::PaletteMaterials
 The editor's material library, as its Details panel offers it: one line per material,
 "category|material path|r|g|b|preview|surface|bumps", where r, g and b are the colour the panel shows for it (linear,
@@ -2145,7 +2181,9 @@ while (Editor::NextClick(piece, keys, wasSelected))
 }
 
 == Editor::Pieces
-Every piece of the open map.
+Every piece of the open map. Since Ballest 0.4.3 the editor keeps most pieces "dormant" (drawn without an actor of
+their own until they're edited); from host 0.40.0 the ones a plugin asks about are made ordinary pieces first, so the
+list and every id in it work as before.
 --
 Log::Info(Editor::Pieces().length() + " pieces");
 

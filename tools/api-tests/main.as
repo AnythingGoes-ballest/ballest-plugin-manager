@@ -3297,6 +3297,37 @@ void RegisterEditor()
                            Is(Editor::GreyTexture("/Game/NoSuch/T_NoSuch.T_NoSuch") == "", "Editor::GreyTexture of a missing texture not empty")};
         return All(c);
     });
+    Add("editor", "Editor item names, mesh curves and named points", "Editor::ItemName,Editor::CurveData,Editor::CurvePoints,Editor::Sockets", function() {
+        const string cube = "/Game/LevelEditor/PackageAssets/MultiplayerLevelEditor/ExampleObjects/BallestPieces/BP_Prim_Cube.BP_Prim_Cube_C";
+        const string curve = "/Game/LevelEditor/PackageAssets/MultiplayerLevelEditor/Splines/BP_Spline.BP_Spline_C";
+        const string tube = "/Game/LevelEditor/PackageAssets/BallestAssets/MapPieces/GlossyRed/BP_GlossyRed_Tube_Bend_45.BP_GlossyRed_Tube_Bend_45_C";
+        double x, y, z;
+        Editor::GetLocation(piece, x, y, z);
+        array<string> classes = {cube, curve, tube};
+        array<double> transforms = {x, y, z + 11000, 0, 0, 0, 1, 1, 1,
+                                    x + 2000, y, z + 11000, 0, 0, 0, 1, 1, 1,
+                                    x + 4000, y, z + 11000, 0, 0, 0, 1, 1, 1};
+        array<int>@ made = Editor::PlacePieces(classes, transforms);
+        array<int> placed;
+        for (uint i = 0; i < made.length(); i++)
+            if (made[i] >= 0)
+                placed.insertLast(made[i]);
+        uGroupPieces = placed;              // taken away whatever happens
+        if (made.length() != 3 || made[0] < 0 || made[1] < 0 || made[2] < 0)
+            return Cleanup("Editor::PlacePieces placed " + placed.length() + " of a cube, a mesh curve and a tube");
+        string cubeData = Editor::CurveData(made[0]), cubePoints = Editor::CurvePoints(made[0]);
+        string data = Editor::CurveData(made[1]), points = Editor::CurvePoints(made[1]);
+        string tubeSockets = Editor::Sockets(made[2]), cubeSockets = Editor::Sockets(made[0]);
+        string name = Editor::ItemName(made[0]);
+        array<string> c = {Is(cubeData == "" && cubePoints == "", "Editor::CurveData / CurvePoints of a cube not empty: '" + cubeData + "' '" + cubePoints + "'"),
+                           Is(data.findFirst("points") >= 0, "Editor::CurveData of a mesh curve: '" + data + "'"),
+                           Is(points.findFirst("\"points\":[{") >= 0 && points.findFirst("\"leave\"") > 0, "Editor::CurvePoints of a mesh curve: '" + points + "'"),
+                           Is(tubeSockets.findFirst("\"Entrance\"") >= 0 && tubeSockets.findFirst("\"Exit\"") >= 0, "Editor::Sockets of a tube has no Entrance and Exit: '" + tubeSockets + "'"),
+                           Is(cubeSockets.findFirst("[") == 0, "Editor::Sockets of a cube isn't a list: '" + cubeSockets + "'"),
+                           Is(Editor::Sockets(-5) == "" && Editor::CurveData(-5) == "" && Editor::ItemName(-5) == "", "Editor:: item reads of a non-piece not empty"),
+                           Is(name.length() < 200, "Editor::ItemName: '" + name + "'")};
+        return Cleanup(All(c));
+    });
     Add("editor", "Editor undo step with placed and painted pieces", "Editor::BeginUndoStep,Editor::EndUndoStep,Editor::PlacePieces,Editor::SetMaterial,Editor::GetMaterial", function() {
         const string cube = "/Game/LevelEditor/PackageAssets/MultiplayerLevelEditor/ExampleObjects/BallestPieces/BP_Prim_Cube.BP_Prim_Cube_C";
         const string red = "/Game/Art/Materials/Environment/Materials/Instances_2/MI_Env_Red_Smooth.MI_Env_Red_Smooth";
@@ -3469,7 +3500,8 @@ void RegisterEditor()
             string copied = Prefabs::Write("api_tests_copy", text);
             array<string> c = {Is(Prefabs::Folder().findLast("Prefabs\\") == int(Prefabs::Folder().length()) - 8, "Prefabs::Folder '" + Prefabs::Folder() + "'"),
                                Is(Prefabs::ValidName("a_b-1") && !Prefabs::ValidName("a b") && !Prefabs::ValidName(""), "Prefabs::ValidName"),
-                               Is(saved, "Prefabs::Save false: " + reply), Is(!again && reply2.findFirst("already exists") >= 0, "Prefabs::Save without overwrite: " + reply2),
+                               Is(saved, "Prefabs::Save false: " + reply), Is(!again && reply2.findFirst("already") >= 0,   // "already exists"; 0.4.3: "There's already a prefab called"
+                                "Prefabs::Save without overwrite: " + reply2),
                                Is(over, "Prefabs::Save with overwrite false: " + reply3), Is(Json::Count(text, "items") == 2, "Prefabs::Read: " + Json::Count(text, "items") + " items"),
                                Is(copied == "", "Prefabs::Write: " + copied), Is(Prefabs::Write("bad name", text) != "", "Prefabs::Write took a bad name"),
                                Is(Prefabs::Write("api_tests_bad", "{\"format\":\"BallestPrefab\"}") != "", "Prefabs::Write took a file with no pieces"),

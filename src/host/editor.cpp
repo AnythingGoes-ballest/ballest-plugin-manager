@@ -99,13 +99,14 @@ Obj Pawn() {
 
 Obj Handler() { return eng::Get(gHandler); }
 
+std::vector<Obj> AllActors();
 Obj Resolve(int id) {
     static eng::Weak actorClass;
     if (!eng::Get(actorClass)) actorClass = eng::MakeWeak(eng::FindClass("Actor"));
     if (!Handler() || race::EditorTesting()) return nullptr;            // the editor, not a run
     Obj o = id >= 0 && id < eng::NumObjects() ? eng::ObjectAt(id) : nullptr;
     if (!o || !eng::IsA(o, eng::Get(actorClass))) return nullptr;
-    for (Obj piece : eng::ReadObjArray(Handler(), "AllActors"))       // a placed piece, nothing else
+    for (Obj piece : AllActors())                                      // a placed piece, nothing else
         if (piece == o) return o;
     for (const JustPlaced& p : gJustPlaced)                             // or one a plugin placed a moment ago
         if (eng::Get(p.actor) == o) return o;
@@ -129,7 +130,85 @@ std::vector<Obj> ObjArray(const uint8_t* tarray) {
     return out;
 }
 
-std::vector<Obj> AllActors() { return Handler() ? eng::ReadObjArray(Handler(), "AllActors") : std::vector<Obj>{}; }
+// The pieces, as actors. Since the game's 0.4.3 update (2026-12) the editor keeps most pieces "dormant": drawn from
+// instanced meshes, with no actor until the editor materializes them (measured on the test map: 21 items, 5 actors),
+// and the handler's AllActors is a cache it fills only when asked (GetAllActors with bReCache; measured: empty after
+// loading a map, until asked). So the cache is made again once a frame when anything reads it, and while a plugin's
+// code is running every dormant item is first materialized (SKGMLEItemLibrary MaterializeItem), so a plugin sees every
+// piece as before the update. Without a plugin asking, the game's dormant pieces are left as they are.
+void MaterializeDormantItems();
+uint64_t gFrameNo = 0;                  // editor::Frame calls, for once-a-frame work
+bool gPiecesStale = false;              // the host changed the pieces this frame: the list is made again when read
+std::vector<Obj> AllActors() {
+    Obj handler = Handler();
+    if (!handler) return {};
+    static uint64_t recachedAt = ~0ull;
+    static bool materializedThisFrame = false;
+    const uint64_t frame = gFrameNo;
+    if (recachedAt != frame || gPiecesStale) {
+        recachedAt = frame;
+        gPiecesStale = false;
+        materializedThisFrame = false;
+        eng::Call(handler, "GetAllActors", uint8_t{1}, uint8_t{1});
+    }
+    if (!materializedThisFrame && plugins::Current() >= 0) {
+        materializedThisFrame = true;
+        MaterializeDormantItems();
+    }
+    return eng::ReadObjArray(handler, "AllActors");
+}
+
+// Every dormant item made an actor (the editor's own MaterializeItem), then the handler's list made again. Nothing
+// happens in a game without the item library (before 0.4.3).
+void MaterializeDormantItems() {
+    Obj lib = eng::FindCdo("SKGMLEItemLibrary");
+    Obj context = game::PlayerController();
+    Obj handler = Handler();
+    if (!lib || !context || !handler) return;
+    static eng::Weak forLib;
+    static Obj getAll = nullptr, isDormant = nullptr, materialize = nullptr;
+    static int itemSize = 0;
+    if (eng::Get(forLib) != lib) {
+        forLib = eng::MakeWeak(lib);
+        getAll = eng::FunctionOn(lib, "GetAllItems");
+        isDormant = eng::FunctionOn(lib, "IsItemDormant");
+        materialize = eng::FunctionOn(lib, "MaterializeItem");
+        const eng::Prop ret = getAll ? eng::InnerOf(eng::FindProp(getAll, "ReturnValue")) : eng::Prop{};
+        itemSize = ret ? ret.size : 0;
+        if (!getAll || !isDormant || !materialize || itemSize <= 0 || itemSize > 0x100)
+            hostlog::Warn("editor: SKGMLEItemLibrary is not as measured; dormant pieces aren't listed");
+    }
+    if (!getAll || !isDormant || !materialize || itemSize <= 0 || itemSize > 0x100) return;
+    eng::Params all(getAll);
+    if (!all.Set("WorldContext", &context, sizeof context) || !eng::Invoke(lib, all)) return;
+    size_t size = 0;
+    const uint8_t* r = all.Return(&size);
+    struct Array {
+        uint8_t* data;
+        int32_t num, max;
+    } list{};
+    if (!r || size != sizeof list) return;
+    std::memcpy(&list, r, sizeof list);
+    std::vector<uint8_t> items;                                         // copied: the calls below may change the list
+    if (list.data && list.num > 0 && list.num < 200000)
+        items.assign(list.data, list.data + static_cast<size_t>(list.num) * static_cast<size_t>(itemSize));
+    int made = 0;
+    for (size_t k = 0; k + static_cast<size_t>(itemSize) <= items.size(); k += static_cast<size_t>(itemSize)) {
+        eng::Params dormant(isDormant);
+        if (!dormant.Set("WorldContext", &context, sizeof context) || !dormant.Set("Item", items.data() + k, static_cast<size_t>(itemSize)) ||
+            !eng::Invoke(lib, dormant) || !dormant.ReturnBool())
+            continue;
+        eng::Params m(materialize);
+        if (m.Set("WorldContext", &context, sizeof context) && m.Set("Item", items.data() + k, static_cast<size_t>(itemSize)) &&
+            eng::Invoke(lib, m) && m.ReturnObj())
+            ++made;
+    }
+    if (made > 0) {
+        static int told = 0;
+        if (told++ < 5) hostlog::Info("editor: " + std::to_string(made) + " dormant piece(s) made actors for a plugin");
+        eng::Call(handler, "GetAllActors", uint8_t{1}, uint8_t{1});
+    }
+}
 
 bool Near(const Vec3& a, const Vec3& b, double tolerance) {
     return std::fabs(a.x - b.x) <= tolerance && std::fabs(a.y - b.y) <= tolerance && std::fabs(a.z - b.z) <= tolerance;
@@ -442,7 +521,10 @@ void CloseStepOf(int owner) {
     if (gStepDepth > 0 && gStepOwner == owner) CloseOpenStep("when the plugin stopped");
 }
 
+void PiecesChanged() { gPiecesStale = true; }
+
 void Frame() {
+    ++gFrameNo;
     CloseOpenStep("at the next frame");
     Obj pawn = Pawn();
     gHandler = eng::MakeWeak(pawn ? eng::ReadObj(pawn, "SKGMLEHandler") : nullptr);
@@ -645,7 +727,11 @@ bool SetRotation(int id, const Rot& rotation) {
     return a && eng::Call(a, "K2_SetActorRotation", rotation, uint8_t{0}).Invoked();
 }
 
-bool Undo() { return Handler() && eng::Call(Handler(), "Undo").Invoked(); }
+bool Undo() {
+    const bool ok = Handler() && eng::Call(Handler(), "Undo").Invoked();
+    gPiecesStale = true;
+    return ok;
+}
 
 // A plugin change as ONE step of the editor's undo history: everything recorded between BeginUndoStep and
 // EndUndoStep (pieces spawned, prefabs, deletes, moves made with SetLocation / SetRotation / RotatePieces) is one
@@ -680,6 +766,7 @@ void EndUndoStep() {
     if (--gStepDepth > 0) return;
     gStepOwner = -1;
     if (gStepOpened && Handler()) eng::Call(Handler(), "EndHistoryIfOpened", uint8_t{1});
+    gPiecesStale = true;
     gStepOpened = false;
 }
 eng::Obj OwnHandler() { return Handler(); }
@@ -768,7 +855,11 @@ void WakePieces(const PieceSnapshot* before) {
 bool gRefreshBreakdown = false;           // test: each held refresh logged (EndSpawnBatch)
 void SetRefreshBreakdown(bool on) { gRefreshBreakdown = on; }
 std::string WakeStatus() { return "woken=" + std::to_string(gWoken) + "/" + std::to_string(gWakeSteps) + "steps"; }
-bool Redo() { return Handler() && eng::Call(Handler(), "Redo").Invoked(); }
+bool Redo() {
+    const bool ok = Handler() && eng::Call(Handler(), "Redo").Invoked();
+    gPiecesStale = true;
+    return ok;
+}
 
 bool Scale(int id, Vec3* out) {
     Obj a = Resolve(id);
@@ -1046,6 +1137,139 @@ bool SetMaterialOn(Obj actor, Obj material, int slot) {
 
 // The material a piece shows in a slot (its preferred mesh's), by the material's object name ("MI_Env_Red_Smooth"),
 // or "" if the piece or slot has none. Reading only: nothing is selected.
+// --- the game's 0.4.3 editor features, read only: item names, Mesh Curve pieces and named points -----------------
+
+namespace {
+std::string JsonNum(double v) {
+    if (!std::isfinite(v)) return "0";
+    char b[32];
+    std::snprintf(b, sizeof b, "%.3f", v);
+    std::string t = b;
+    while (!t.empty() && t.back() == '0') t.pop_back();
+    if (!t.empty() && t.back() == '.') t.pop_back();
+    return t == "-0" ? "0" : t;
+}
+std::string JsonVec(const Vec3& v) { return "[" + JsonNum(v.x) + "," + JsonNum(v.y) + "," + JsonNum(v.z) + "]"; }
+std::string JsonRot(const Rot& r) { return "[" + JsonNum(r.pitch) + "," + JsonNum(r.yaw) + "," + JsonNum(r.roll) + "]"; }
+std::string JsonText(const std::string& s) {
+    std::string o = "\"";
+    for (unsigned char c : s) {
+        if (c == '"' || c == '\\') o += '\\', o += static_cast<char>(c);
+        else if (c < 0x20) {
+            char b[8];
+            std::snprintf(b, sizeof b, "\\u%04x", c);
+            o += b;
+        } else o += static_cast<char>(c);
+    }
+    return o + "\"";
+}
+// A component's sockets in the world: name, location and rotation (GetAllSocketNames, GetSocketTransform in world
+// space, broken with BreakTransform).
+void SocketsOf(Obj component, std::vector<std::string>& out) {
+    eng::Params names(eng::FunctionOn(component, "GetAllSocketNames"));
+    if (!eng::Invoke(component, names)) return;
+    size_t size = 0;
+    const uint8_t* r = names.Return(&size);
+    struct {
+        uint64_t* data;
+        int32_t num, max;
+    } list{};
+    if (!r || size != sizeof list) return;
+    std::memcpy(&list, r, sizeof list);
+    std::vector<uint64_t> all(list.data, list.data + (list.data && list.num > 0 && list.num < 256 ? list.num : 0));
+    Obj math = Math();
+    for (uint64_t name : all) {
+        eng::Params t(eng::FunctionOn(component, "GetSocketTransform"));
+        if (!t.SetArg(0, &name, sizeof name) || !t.SetArg(1, uint8_t{0}) || !eng::Invoke(component, t)) continue;   // RTS_World
+        size_t tsize = 0;
+        const uint8_t* transform = t.Return(&tsize);
+        eng::Params b(eng::FunctionOn(math, "BreakTransform"));
+        if (!transform || !b.SetArg(0, transform, tsize) || !eng::Invoke(math, b)) continue;
+        Vec3 at{};
+        Rot turn{};
+        size_t n = 0;
+        if (const uint8_t* l = b.Get("Location", &n); l && n == sizeof at) std::memcpy(&at, l, sizeof at);
+        if (const uint8_t* q = b.Get("Rotation", &n); q && n == sizeof turn) std::memcpy(&turn, q, sizeof turn);
+        uint32_t index = static_cast<uint32_t>(name);
+        int32_t number = static_cast<int32_t>(name >> 32);
+        out.push_back("{\"name\":" + JsonText(eng::Name(index, number)) + ",\"location\":" + JsonVec(at) + ",\"rotation\":" + JsonRot(turn) + "}");
+    }
+}
+std::vector<Obj> ComponentsOf(Obj actor, const char* className) {
+    std::vector<Obj> out;
+    Obj cls = eng::FindClass(className);
+    if (!actor || !cls) return out;
+    eng::Params p(eng::FunctionOn(actor, "K2_GetComponentsByClass"));
+    if (!p.Set("ComponentClass", cls) || !eng::Invoke(actor, p)) return out;
+    struct {
+        Obj* data;
+        int32_t num, max;
+    } array{};
+    size_t size = 0;
+    if (const uint8_t* r = p.Return(&size); r && size == sizeof array) std::memcpy(&array, r, sizeof array);
+    for (int32_t i = 0; array.data && i < array.num && i < 256; ++i) out.push_back(array.data[i]);
+    return out;
+}
+}  // namespace
+
+// The piece's own name, as the editor shows and saves it (the handler's GetItemName; 0.4.3), or "".
+std::string ItemName(int id) {
+    Obj actor = Resolve(id);
+    Obj handler = Handler();
+    if (!actor || !handler || !eng::FunctionOn(handler, "GetItemName")) return "";
+    const eng::Params r = eng::Call(handler, "GetItemName", actor);
+    const uint8_t* text = r.Return();
+    return text ? eng::ReadFString(text) : "";
+}
+
+// A Mesh Curve piece's own definition (BP_Spline_C's SplineData: the JSON the editor saves with the map), or "" for any
+// other piece.
+std::string CurveData(int id) {
+    Obj actor = Resolve(id);
+    if (!actor) return "";
+    const eng::Prop data = eng::FindProp(eng::ClassOf(actor), "SplineData");
+    if (!data || data.size != sizeof(eng::FString)) return "";
+    return eng::ReadFString(reinterpret_cast<const uint8_t*>(actor) + data.offset);
+}
+
+// A Mesh Curve piece's points in the world, from the curve it is built along (BallestSplineComponent's Curve, a
+// SplineComponent): {"closed":bool,"points":[{"location","rotation","arrive","leave"}]}, or "" for any other piece.
+std::string CurvePoints(int id) {
+    Obj actor = Resolve(id);
+    if (!actor || !eng::FindProp(eng::ClassOf(actor), "Spline")) return "";
+    Obj spline = eng::ReadObj(actor, "Spline");
+    Obj curve = spline && eng::FindProp(eng::ClassOf(spline), "Curve") ? eng::ReadObj(spline, "Curve") : nullptr;
+    if (!curve || !eng::IsA(curve, eng::FindClass("SplineComponent"))) return "";
+    const int n = eng::Call(curve, "GetNumberOfSplinePoints").ReturnAs<int32_t>();
+    const bool closed = eng::Call(curve, "IsClosedLoop").ReturnBool();
+    std::string out = "{\"closed\":" + std::string(closed ? "true" : "false") + ",\"points\":[";
+    for (int32_t i = 0; i < n && i < 1000; ++i) {
+        const uint8_t world = 1;                                    // ESplineCoordinateSpace::World
+        const Vec3 at = eng::Call(curve, "GetLocationAtSplinePoint", i, world).ReturnAs<Vec3>();
+        const Rot turn = eng::Call(curve, "GetRotationAtSplinePoint", i, world).ReturnAs<Rot>();
+        const Vec3 arrive = eng::Call(curve, "GetArriveTangentAtSplinePoint", i, world).ReturnAs<Vec3>();
+        const Vec3 leave = eng::Call(curve, "GetLeaveTangentAtSplinePoint", i, world).ReturnAs<Vec3>();
+        out += std::string(i ? "," : "") + "{\"location\":" + JsonVec(at) + ",\"rotation\":" + JsonRot(turn) +
+               ",\"arrive\":" + JsonVec(arrive) + ",\"leave\":" + JsonVec(leave) + "}";
+    }
+    return out + "]}";
+}
+
+// A piece's named points in the world: its meshes' sockets (a tube's Entrance and Exit, the points the editor's named
+// pivots come from), each {"name","location","rotation"}; "[]" when it has none, "" when it isn't a piece.
+std::string Sockets(int id) {
+    Obj actor = Resolve(id);
+    if (!actor) return "";
+    std::vector<std::string> list;
+    for (Obj c : ComponentsOf(actor, "StaticMeshComponent")) {
+        SocketsOf(c, list);
+        if (list.size() >= 256) break;
+    }
+    std::string out = "[";
+    for (size_t k = 0; k < list.size(); ++k) out += (k ? "," : "") + list[k];
+    return out + "]";
+}
+
 std::string MaterialName(int id, int slot) {
     Obj actor = Resolve(id);
     if (!actor || slot < 0) return "";
@@ -1523,6 +1747,7 @@ std::vector<int> PlacePieces(const std::vector<Spawn>& pieces, const std::vector
         paints.push_back(material);
     }
     gPlacingForPlugin = false;
+    gPiecesStale = true;
     HoldRefreshes(false);
     if (!gNetworked)                                                // (SetMaterial isn't offered while editing together)
         for (size_t k = 0; k < actors.size(); ++k)
@@ -1625,14 +1850,25 @@ std::vector<int> SpawnPieces(const std::vector<Spawn>& pieces, bool drop, const 
     // there (the player's own copy, in the engine's memory) is put back straight after, so the editor never keeps it.
     static eng::Prop copiedProp;
     if (!copiedProp) copiedProp = eng::FindProp(eng::ClassOf(handler), "CopiedActors");
-    if (!copiedProp || copiedProp.size != sizeof copiedActors) {
+    // FSKGMLECopiedActors: its list at 0 and CopiedTransform at 0x10 (read from reflection). The game's 0.4.3 update
+    // made the property 0xa0 bytes (0x80 before; the named fields are where they were, measured): the rest, the
+    // game's own, is left empty for the paste and the player's copy put back whole after it.
+    static int listAt = -2, transformAt = -2;
+    if (listAt == -2) {
+        Obj copied = copiedProp ? eng::StructOf(copiedProp) : nullptr;
+        listAt = copied ? eng::NestedOffset(copied, {"CopiedActors"}) : -1;
+        transformAt = copied ? eng::NestedOffset(copied, {"CopiedTransform"}) : -1;
+    }
+    if (!copiedProp || copiedProp.size < static_cast<int>(sizeof copiedActors) || copiedProp.size > 0x400 || listAt != 0 ||
+        transformAt != 0x10) {
         hostlog::Warn("editor: the handler's CopiedActors is not as measured");
         return made;
     }
     uint8_t* slot = reinterpret_cast<uint8_t*>(handler) + copiedProp.offset;
-    uint8_t saved[sizeof copiedActors];
-    std::memcpy(saved, slot, sizeof saved);
-    std::memcpy(slot, &copiedActors, sizeof copiedActors);
+    std::vector<uint8_t> saved(slot, slot + copiedProp.size);
+    std::vector<uint8_t> ours(static_cast<size_t>(copiedProp.size), 0);
+    std::memcpy(ours.data(), &copiedActors, sizeof copiedActors);
+    std::memcpy(slot, ours.data(), ours.size());
     const eng::FString none{L"", 1, 1};
     // one step of the editor's undo history, as its own paste makes (a bare Paste records nothing undoable: measured)
     const eng::Params description = eng::MakeText("Draw track");
@@ -1659,7 +1895,8 @@ std::vector<int> SpawnPieces(const std::vector<Spawn>& pieces, bool drop, const 
             hostlog::Warn("editor: the pieces to replace could not be deleted");
     }
     const bool pasted = pieces.empty() || eng::Call(handler, "Paste", uint8_t{1}, uint8_t{0}, none).Invoked();
-    std::memcpy(slot, saved, sizeof saved);
+    gPiecesStale = true;
+    std::memcpy(slot, saved.data(), saved.size());
     // The paste leaves the new pieces selected, and the editor then builds its Details panel for all of them (every
     // material editor of every piece: a player's game made ~125,000 widgets for a 9-piece line, the lag after
     // placing). They are let go here, still held, so the Details panel is built once, for nothing selected.
@@ -1669,11 +1906,13 @@ std::vector<int> SpawnPieces(const std::vector<Spawn>& pieces, bool drop, const 
     EndSpawnBatch();
     if (!pasted) {
         if (opened) eng::Call(handler, "EndHistory");
+    gPiecesStale = true;
         hostlog::Warn("editor: the paste call failed");
         return made;
     }
     // The paste leaves every piece at scale 1 (measured: the copied scale isn't used), so each new piece is given its
     // whole transform the way the editor's own gizmo does (Server_SetActorTransforms), in the same step of the history.
+    AllActors();                                                    // the pasted pieces made actors if they came dormant
     std::vector<Obj> fresh;
     for (int32_t id : ofClasses())
         if (!classBefore.count(id))
@@ -1723,6 +1962,7 @@ std::vector<int> SpawnPieces(const std::vector<Spawn>& pieces, bool drop, const 
             hostlog::Warn("editor: the pieces' scale could not be set");
     }
     if (opened) eng::Call(handler, "EndHistory");
+    gPiecesStale = true;
     const double now = game::Seconds();
     char took[160];
     std::snprintf(took, sizeof took, "editor: SpawnPieces placed %zu pieces in %.0f ms (objects %d -> %d)", items.size(),
@@ -1873,6 +2113,7 @@ std::vector<int> DuplicateSelection() {
     eng::Call(Handler(), "CopySelection");
     const eng::FString none{L"", 1, 1};
     eng::Call(Handler(), "Paste", uint8_t{1}, uint8_t{1}, none);         // at the copied location, with properties
+    gPiecesStale = true;
     for (Obj a : AllActors())                                           // the paste leaves the copies selected
         if (!before.count(IdOf(a))) copies.push_back(IdOf(a));
     for (int id : copies) {                                             // not placements
@@ -2610,6 +2851,139 @@ bool KeepListSize(Obj column) {
     return true;
 }
 
+// Since the game's 0.4.3 update the key list (WBP_KeyKey, now a BallestTrackEditorShortcutGuide) builds its rows
+// natively, in groups: its Rows VerticalBox holds one Border a group, each a HorizontalBox of an accent bar and a
+// VerticalBox of rows; a row is a HorizontalBox of the keys (SizeBox > ScaleBox > HorizontalBox of Images, "+"
+// TextBlocks between them) and the action's TextBlock (measured with uitree). The game builds them again when the
+// editing context changes. Plugin rows are one group of their own at the end, made in the look of the game's first
+// group (its brushes, fonts and paddings copied), and put back whenever the game's rebuild drops it.
+eng::Weak gHotkeyGroup;
+size_t gHotkeyGroupRows = 0;
+
+Obj ChildAt(Obj panel, int i) { return panel ? eng::Call(panel, "GetChildAt", int32_t{i}).ReturnObj() : nullptr; }
+int ChildCount(Obj panel) { return panel ? eng::Call(panel, "GetChildrenCount").ReturnAs<int32_t>(0) : 0; }
+void CopySlotPadding(Obj from, Obj to) {
+    Obj a = from ? eng::ReadObj(from, "Slot") : nullptr, b = to ? eng::ReadObj(to, "Slot") : nullptr;
+    w::Margin padding{};
+    if (a && b && eng::ReadBytes(a, "Padding", &padding, sizeof padding)) eng::Call(b, "SetPadding", padding);
+    uint8_t align = 0;
+    if (a && b && eng::ReadBytes(a, "VerticalAlignment", &align, 1)) eng::Call(b, "SetVerticalAlignment", align);
+}
+// a property's bytes handed to a setter that takes it by value (Border.SetBrush, Image.SetBrush, ...)
+void CopyByValue(Obj from, const char* property, Obj to, const char* setter) {
+    const eng::Prop p = from ? eng::FindProp(eng::ClassOf(from), property) : eng::Prop{};
+    if (!p || p.size <= 0 || p.size > 0x200 || !to) return;
+    eng::Params call(eng::FunctionOn(to, setter));
+    if (call.SetArg(0, reinterpret_cast<const uint8_t*>(from) + p.offset, static_cast<size_t>(p.size))) eng::Invoke(to, call);
+}
+
+bool KeepNativeHotkeys(Obj legend) {
+    Obj rows = eng::FindProp(eng::ClassOf(legend), "Rows") ? eng::ReadObj(legend, "Rows") : nullptr;
+    if (!rows) return false;
+    size_t live = 0;
+    for (const auto& h : gHotkeys) live += h.removed ? 0 : 1;
+    Obj group = eng::Get(gHotkeyGroup);
+    const bool placed = group && eng::Call(group, "GetParent").ReturnObj() == rows;
+    if (placed && live == gHotkeyGroupRows) return true;
+    if (group) eng::Call(group, "RemoveFromParent");
+    gHotkeyGroup = {};
+    gHotkeyGroupRows = 0;
+    if (live == 0) return true;
+    // the game's first group, row and parts, as the pattern
+    Obj theirGroup = ChildAt(rows, 0);
+    Obj theirInner = theirGroup ? eng::Call(theirGroup, "GetContent").ReturnObj() : nullptr;   // HorizontalBox
+    Obj theirAccent = ChildAt(theirInner, 0), theirList = ChildAt(theirInner, 1);
+    Obj theirRow = ChildAt(theirList, 0), theirKeys = ChildAt(theirRow, 0), theirLabel = ChildAt(theirRow, 1);
+    Obj theirScale = theirKeys ? eng::Call(theirKeys, "GetContent").ReturnObj() : nullptr;
+    Obj theirIcons = theirScale ? eng::Call(theirScale, "GetContent").ReturnObj() : nullptr;
+    Obj theirIcon = ChildAt(theirIcons, 0);
+    static Obj textClass = nullptr, imageClass = nullptr;
+    if (!textClass) textClass = eng::FindClass("TextBlock"), imageClass = eng::FindClass("Image");
+    if (!theirGroup || !theirList || !theirRow || !theirKeys || !theirLabel || !theirIcons || !theirIcon ||
+        !eng::IsA(theirLabel, textClass) || !eng::IsA(theirIcon, imageClass))
+        return false;                                   // not laid out as measured (or not built yet): later
+    Obj tree = eng::OuterOf(rows);
+    Obj border = w::Spawn("Border", tree), inner = w::Spawn("HorizontalBox", tree), list = w::Spawn("VerticalBox", tree);
+    if (!border || !inner || !list) return false;
+    CopyByValue(theirGroup, "Background", border, "SetBrush");
+    CopyByValue(theirGroup, "BrushColor", border, "SetBrushColor");          // (the tint isn't in the brush)
+    CopyByValue(theirGroup, "ContentColorAndOpacity", border, "SetContentColorAndOpacity");
+    w::Margin pad{};
+    if (eng::ReadBytes(theirGroup, "Padding", &pad, sizeof pad)) eng::Call(border, "SetPadding", pad);
+    eng::Call(border, "SetContent", inner);
+    if (Obj accent = theirAccent ? w::Spawn("SizeBox", tree) : nullptr) {        // the coloured bar on the left
+        for (const char* f : {"WidthOverride", "HeightOverride"}) {
+            float v = 0;
+            bool on = false;
+            if (eng::ReadBytes(theirAccent, f, &v, sizeof v)) eng::WriteBytes(accent, f, &v, sizeof v);
+            if (eng::ReadBool(theirAccent, (std::string("bOverride_") + f).c_str(), &on)) eng::WriteBool(accent, (std::string("bOverride_") + f).c_str(), on);
+        }
+        Obj theirBar = eng::Call(theirAccent, "GetContent").ReturnObj();
+        if (Obj bar = theirBar ? w::Spawn("Border", tree) : nullptr) {
+            CopyByValue(theirBar, "Background", bar, "SetBrush");
+            CopyByValue(theirBar, "BrushColor", bar, "SetBrushColor");
+            eng::Call(accent, "SetContent", bar);
+        }
+        w::AddChild(inner, accent);
+        CopySlotPadding(theirAccent, accent);
+    }
+    w::AddChild(inner, list);
+    CopySlotPadding(theirList, list);
+    for (auto& h : gHotkeys) {
+        if (h.removed) continue;
+        Obj row = w::Spawn("HorizontalBox", tree), keys = w::Spawn("SizeBox", tree), scale = w::Spawn("ScaleBox", tree),
+            icons = w::Spawn("HorizontalBox", tree), label = w::Spawn("TextBlock", tree);
+        if (!row || !keys || !scale || !icons || !label) return false;
+        for (const char* f : {"WidthOverride", "HeightOverride"}) {
+            float v = 0;
+            bool on = false;
+            if (eng::ReadBytes(theirKeys, f, &v, sizeof v)) eng::WriteBytes(keys, f, &v, sizeof v);
+            if (eng::ReadBool(theirKeys, (std::string("bOverride_") + f).c_str(), &on)) eng::WriteBool(keys, (std::string("bOverride_") + f).c_str(), on);
+        }
+        uint8_t stretch = 0;
+        if (eng::ReadBytes(theirScale, "Stretch", &stretch, 1)) eng::Call(scale, "SetStretch", stretch);
+        eng::Call(keys, "SetContent", scale);
+        eng::Call(scale, "SetContent", icons);
+        std::vector<std::string> keyIcons = {h.icon};
+        if (!h.secondIcon.empty()) keyIcons.push_back(h.secondIcon);
+        for (size_t k = 0; k < keyIcons.size(); ++k) {
+            if (k > 0) {                                    // "+" between keys, as the game's rows
+                if (Obj plus = w::Spawn("TextBlock", tree)) {
+                    w::CopyFont(theirLabel, plus, 1.0f);
+                    CopyByValue(theirLabel, "ColorAndOpacity", plus, "SetColorAndOpacity");
+                    w::SetText(plus, "+");
+                    w::AddChild(icons, plus);
+                }
+            }
+            Obj image = w::Spawn("Image", tree);
+            if (!image) continue;
+            CopyByValue(theirIcon, "Brush", image, "SetBrush");
+            if (Obj tex = IconTexture(keyIcons[k])) eng::Call(image, "SetBrushResourceObject", tex);
+            CopyByValue(theirIcon, "ColorAndOpacity", image, "SetColorAndOpacity");
+            w::AddChild(icons, image);
+            CopySlotPadding(theirIcon, image);
+        }
+        w::CopyFont(theirLabel, label, 1.0f);
+        CopyByValue(theirLabel, "ColorAndOpacity", label, "SetColorAndOpacity");
+        w::SetText(label, h.label);
+        w::AddChild(row, keys);
+        CopySlotPadding(theirKeys, keys);
+        w::AddChild(row, label);
+        CopySlotPadding(theirLabel, label);
+        w::AddChild(list, row);
+        CopySlotPadding(theirRow, row);
+        w::SetVisibility(row, 3);                           // HitTestInvisible, as theirs
+        h.row = eng::MakeWeak(row);
+        hostlog::Info("editor: hotkey row '" + h.label + "' added to the key list");
+    }
+    w::SetVisibility(border, 3);
+    w::AddChild(rows, border);
+    CopySlotPadding(theirGroup, border);
+    gHotkeyGroup = eng::MakeWeak(border);
+    gHotkeyGroupRows = live;
+    return true;
+}
+
 void KeepHotkeys() {
     Obj legend = nullptr, anchor = nullptr, column = nullptr;
     for (auto& h : gHotkeys) {
@@ -2620,6 +2994,10 @@ void KeepHotkeys() {
         if (!legend) {
             legend = Live("WBP_KeyKey_C");
             if (!legend) return;
+            if (eng::FindProp(eng::ClassOf(legend), "Rows")) {      // the game's native key list (0.4.3)
+                KeepNativeHotkeys(legend);
+                return;
+            }
             Obj keyClass = eng::FindClass("WBP_KeyRow_C");
             eng::ForEachObject([&](Obj o) {             // the game's T row
                 if (eng::ClassOf(o) != keyClass || eng::OuterOf(eng::OuterOf(o)) != legend) return true;
@@ -2664,7 +3042,7 @@ struct Tab {
 };
 std::vector<Tab> gTabs;
 const char* const kGameTabButtons[] = {"WBP_ContentBrowserButton", "WBP_ObjectDetailsButton", "WBP_WorldSettingsButton",
-                                       "WBP_OutlinerButton"};
+                                       "WBP_OutlinerButton", "WBP_TubeSplineButton", "WBP_CameraPathsButton"};   // (the last two: 0.4.3)
 
 // A game button released while the mouse is still on it: a click (polled, as the leaderboard's tab is).
 bool TabReleased(Obj button, bool* wasPressed) {
@@ -2683,8 +3061,18 @@ struct SlateChildSize {
 
 bool BuildTab(Tab& t, Obj ed) {
     Obj switcher = eng::ReadObj(ed, "WS_Tabs"), theirs = eng::ReadObj(ed, "WBP_OutlinerButton");
-    Obj row = theirs ? eng::Call(theirs, "GetParent").ReturnObj() : nullptr, tree = eng::ReadObj(ed, "WidgetTree");
-    if (!switcher || !row || !tree) return false;
+    Obj tree = eng::ReadObj(ed, "WidgetTree");
+    // The row of tab buttons: since the game's 0.4.3 update each button sits in a cell of its own (a VerticalBox
+    // "Dock...CaptionCell", the button over its caption) in that row (measured), before it straight in the row. So the
+    // row is the first HorizontalBox above the button, and the button's cell is what its slot looks are copied from.
+    static Obj hboxClass = nullptr;
+    if (!hboxClass) hboxClass = eng::FindClass("HorizontalBox");
+    Obj cell = theirs, row = theirs ? eng::Call(theirs, "GetParent").ReturnObj() : nullptr;
+    for (int up = 0; row && !eng::IsA(row, hboxClass) && up < 3; ++up) {
+        cell = row;
+        row = eng::Call(row, "GetParent").ReturnObj();
+    }
+    if (!switcher || !row || !eng::IsA(row, hboxClass) || !tree) return false;
     Obj button = NewUserWidget("WBP_SimpleIconButton_C");
     if (!button) return false;
     // looks as the outliner's button does (copied before it's built: its PreConstruct reads them)
@@ -2701,7 +3089,7 @@ bool BuildTab(Tab& t, Obj ed) {
     if (icon) eng::WriteBytes(button, "DesiredIcon", &icon, sizeof icon);
     Obj slot = eng::Call(row, "AddChildToHorizontalBox", button).ReturnObj();
     if (!slot) return false;
-    if (Obj theirSlot = eng::ReadObj(theirs, "Slot")) {
+    if (Obj theirSlot = eng::ReadObj(cell, "Slot")) {
         w::Margin padding{};
         SlateChildSize size{};
         uint8_t h = 0, v = 0;

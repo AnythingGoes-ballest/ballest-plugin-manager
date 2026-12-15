@@ -141,7 +141,10 @@ Reply SaveSelection(const std::string& name, bool overwrite, bool* saved) {
     Reply r = RunLine("ballest.editor.saveprefab " + name);
     // measured: "Prefab <name> already exists. To confirm overwriting it with this captured selection, ... type:
     // ballest.editor.saveprefab <name> confirm"
-    if (r.ran && overwrite && r.text.find("already exists") != std::string::npos)
+    // (0.4.3: "There's already a prefab called <name>. To replace it with this selection, type: ballest.editor.saveprefab
+    // <name> confirm", measured)
+    const bool exists = r.text.find("already exists") != std::string::npos || r.text.find("already a prefab") != std::string::npos;
+    if (r.ran && overwrite && exists)
         r = RunLine("ballest.editor.saveprefab " + name + " confirm");
     if (saved) *saved = r.ran && r.text.rfind("Saved prefab", 0) == 0;      // measured: "Saved prefab <name> to <path>."
     return r;
@@ -158,6 +161,7 @@ Reply Spawn(const std::string& name, std::vector<int>* made) {
     const double t0 = game::Seconds();
     editor::HoldRefreshes(true);
     Reply r = RunLine("ballest.editor.spawnprefab " + name);
+    editor::PiecesChanged();                // the list made again (and the new pieces materialized) when read
     const double t1 = game::Seconds();
     editor::HoldRefreshes(false);
     char took[128];

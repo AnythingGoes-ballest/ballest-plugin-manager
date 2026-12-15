@@ -31,6 +31,7 @@ struct Rot {                            // FRotator's order in memory
 };
 
 void Frame();                           // after game::Frame
+void PiecesChanged();                   // something outside the host's own calls changed the pieces (a console command)
 void AfterPlugins();                    // after plugins::Frame: a plugin's undo step left open is closed
 void CloseStepOf(int owner);            // a plugin stopped or unloaded: its open undo step is closed
 bool Open();                            // the track editor is running
@@ -63,6 +64,10 @@ bool BeginUndoStep(const std::string& description);
 bool SetMaterial(int id, const std::string& materialPath, int slot);
 std::string SelectionGroupName();
 std::string MaterialName(int id, int slot);
+std::string ItemName(int id);              // the piece's own name (0.4.3), or ""
+std::string CurveData(int id);             // a Mesh Curve piece's SplineData JSON, or ""
+std::string CurvePoints(int id);           // a Mesh Curve piece's points in the world (JSON), or ""
+std::string Sockets(int id);               // a piece's named points (mesh sockets) in the world (JSON)
 std::vector<std::string> PaletteMaterials();
 std::string GreyTexture(const std::string& texturePath, bool bumps);
 bool NameSelectionGroup(const std::string& name);
