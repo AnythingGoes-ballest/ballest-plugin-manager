@@ -153,7 +153,11 @@ bool ReadManifest(const std::wstring& dir, const std::string& id, Plugin& p) {
     p.author = value("meta.author", "");
     p.description = value("meta.description", "");
     p.minHost = value("meta.min_host", "");
-    p.essential = value("meta.essential", "false") == "true";
+    // Essential (always on, and allowed the console, other plugins' settings and installing or removing plugins) is the
+    // bundled plugin manager's alone: any other plugin could otherwise give itself all that in its own info.toml.
+    p.essential = id == "plugin-manager" && value("meta.essential", "false") == "true";
+    if (id != "plugin-manager" && value("meta.essential", "false") == "true")
+        hostlog::Write("warn", id, "essential = true is only for the plugin manager; ignored");
     p.files = kv.count("script.files") ? StringList(kv["script.files"]) : std::vector<std::string>{"main.as"};
     if (kv.count("meta.dependencies")) p.dependencies = StringList(kv["meta.dependencies"]);
     if (kv.count("net.domains"))
