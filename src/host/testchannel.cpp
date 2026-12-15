@@ -1026,6 +1026,27 @@ void UiTree(const std::string& className, const std::string& filter, const std::
 }
 
 // "whotext <text>": every live TextBlock (and subclass) showing that text, by path. For measuring the game's UI.
+// "edhistory": the editor's undo history (BallestHistoryManager): its transactions, the last serial, and how many
+// changes the open transaction holds. For measuring which calls make history entries.
+void EdHistory() {
+    eng::Obj cls = eng::FindClass("SKGMLEGizmoWorldSubsystem"), sub = nullptr;
+    if (cls)
+        eng::ForEachObject([&](eng::Obj o) {
+            if (!eng::IsA(o, cls) || eng::IsDefaultObject(o)) return true;
+            sub = o;
+            return false;
+        });
+    eng::Obj manager = sub ? eng::ReadObj(sub, "HistoryManager") : nullptr;
+    if (!manager) return Report("edhistory: no history manager");
+    uint64_t serial = 0;
+    struct { void* data; int32_t num, max; } transactions{}, active{};
+    eng::ReadBytes(manager, "LastSerial", &serial, sizeof serial);
+    eng::ReadBytes(manager, "Transactions", &transactions, sizeof transactions);
+    eng::ReadBytes(manager, "ActiveTransaction", &active, sizeof active);   // (its first field: measured as an array)
+    Report("edhistory: transactions=" + std::to_string(transactions.num) + " serial=" + std::to_string(serial) +
+           " active=" + std::to_string(active.num));
+}
+
 void WhoText(const std::string& want) {
     eng::Obj cls = eng::FindClass("TextBlock"), lib = eng::FindCdo("KismetTextLibrary");
     if (!cls || !lib || want.empty()) return Report("whotext: nothing to look for");
@@ -1653,6 +1674,7 @@ void Run(const std::string& cmd) {
          }},
         {"props", [](const Args& a, const std::string&) { Props(Arg(a, 1), Arg(a, 2)); }},
         {"find", [](const Args& a, const std::string&) { Find(Arg(a, 1)); }},
+        {"edhistory", [](const Args&, const std::string&) { EdHistory(); }},
         {"whotext", [](const Args&, const std::string& c) { WhoText(c.size() > 8 ? c.substr(8) : ""); }},
         {"uitree", [](const Args& a, const std::string&) { UiTree(Arg(a, 1), Arg(a, 2) == "-" ? "" : Arg(a, 2), Arg(a, 3)); }},
         {"objects", [](const Args&, const std::string&) {          // objects: UObjects held now (garbage not yet

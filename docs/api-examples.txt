@@ -1910,7 +1910,9 @@ Requires host 0.13.0.
 Editor::SetOutline(piece, true);    // about to be selected
 
 == Editor::Select
-Selects exactly these pieces, with the editor's own highlight and gizmo.
+Selects exactly these pieces, with the editor's own highlight and gizmo (the editor's own select call). Since Ballest
+0.4.3 that adds a step to the editor's undo history (measured): select before making a change, not between a change
+and the `Editor::Undo` meant for it.
 --
 // Select the copies after duplicating
 Editor::Select(copies);
@@ -1961,7 +1963,8 @@ Ctrl+Z and redone by one Ctrl+Y. Nested calls share the outermost step. The step
 can't join or end it (its `BeginUndoStep` is false while yours is open). A step left open is closed as soon as the
 frame's plugin code has run, so end it in the same callback. New pieces' ids (from `PlacePieces` or `SpawnPieces`)
 work at once inside the step, though `Editor::Pieces` lists them only once it ends. False outside the editor and in a
-test run. Requires host 0.39.0.
+test run. Requires host 0.39.0. (Host 0.40.0: paints in a step stay in it on Ballest 0.4.3. In the first moment after a
+map opens, the editor adds its own loading steps after yours: wait a second after opening before making one.)
 --
 Editor::BeginUndoStep("Add floor");
 // ... spawn, delete and move pieces
@@ -2116,8 +2119,8 @@ Editor::Select(ids);
 
 == Editor::MoveSelection
 Moves the selected pieces, and the editor's pivot (the gizmo) with them, by an offset in centimetres: one call however
-many are selected, where moving each piece and selecting them again would rebuild the details panel per piece. False
-with nothing selected.
+many are selected, where moving each piece and selecting them again would rebuild the details panel per piece. One
+step of the undo history (or part of your open `BeginUndoStep`). False with nothing selected.
 --
 // Lift the selection by a metre
 Editor::MoveSelection(0, 0, 100);
@@ -2182,8 +2185,9 @@ while (Editor::NextClick(piece, keys, wasSelected))
 
 == Editor::Pieces
 Every piece of the open map. Since Ballest 0.4.3 the editor keeps most pieces "dormant" (drawn without an actor of
-their own until they're edited); from host 0.40.0 the ones a plugin asks about are made ordinary pieces first, so the
-list and every id in it work as before.
+their own until they're edited), and a piece that is deselected goes dormant again; from host 0.40.0 the ones a plugin
+asks about are made ordinary pieces first, and an id stays with its piece through all that, so the list and every id
+in it work as before.
 --
 Log::Info(Editor::Pieces().length() + " pieces");
 

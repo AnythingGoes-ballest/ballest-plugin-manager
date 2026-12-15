@@ -160,6 +160,7 @@ Reply Spawn(const std::string& name, std::vector<int>* made) {
     // held refresh is what adds them to the handler's AllActors.
     const double t0 = game::Seconds();
     editor::HoldRefreshes(true);
+    editor::BeforeHistoryWrite();
     Reply r = RunLine("ballest.editor.spawnprefab " + name);
     editor::PiecesChanged();                // the list made again (and the new pieces materialized) when read
     const double t1 = game::Seconds();

@@ -175,6 +175,40 @@ string Is(bool ok, const string &in why)
 
 // Every failure of a list of checks (all of them were run), or PASS. Each names the API it is about, so the runner
 // fails only those and counts the test's other APIs as checked.
+// A mesh curve placed at (x, y, z), turned by pitch and yaw: Editor::CurvePoints has its data's points (CurveData, along
+// the piece's own x) in the world: its first point at the piece, the others along the piece's forward, the rotation and
+// the tangents turned with it.
+string CurveInWorld(const string &in data, const string &in points, double x, double y, double z, double pitch, double yaw)
+{
+    int n = Json::Count(points, "points");
+    if (n < 2 || n != Json::Count(data, "points"))
+        return "Editor::CurvePoints has " + n + " points, Editor::CurveData " + Json::Count(data, "points");
+    double p = pitch * Math::PI / 180, w = yaw * Math::PI / 180;
+    double fx = Math::cos(p) * Math::cos(w), fy = Math::cos(p) * Math::sin(w), fz = Math::sin(p);   // the piece's forward
+    array<string> c;
+    for (int i = 0; i < n; i++)
+    {
+        string at = "points." + i + ".";
+        double along = Json::Number(data, at + "p.0", 0);
+        if (Abs(Json::Number(data, at + "p.1", 0)) > 0.01 || Abs(Json::Number(data, at + "p.2", 0)) > 0.01)
+            return "Editor::CurveData: a new mesh curve's point " + i + " isn't on its x axis: " + data;
+        c.insertLast(Near(Json::Number(points, at + "location.0", 0), x + along * fx, "Editor::CurvePoints point " + i + " x (world)", 0.5));
+        c.insertLast(Near(Json::Number(points, at + "location.1", 0), y + along * fy, "Editor::CurvePoints point " + i + " y (world)", 0.5));
+        c.insertLast(Near(Json::Number(points, at + "location.2", 0), z + along * fz, "Editor::CurvePoints point " + i + " z (world)", 0.5));
+        c.insertLast(Near(Json::Number(points, at + "rotation.0", 0), pitch, "Editor::CurvePoints point " + i + " pitch (world)", 0.05));
+        c.insertLast(Near(Json::Number(points, at + "rotation.1", 0), yaw, "Editor::CurvePoints point " + i + " yaw (world)", 0.05));
+        for (uint k = 0; k < 2; k++)
+        {
+            string t = at + (k == 0 ? "arrive." : "leave.");
+            double tx = Json::Number(points, t + "0", 0), ty = Json::Number(points, t + "1", 0), tz = Json::Number(points, t + "2", 0);
+            double len = Math::sqrt(tx * tx + ty * ty + tz * tz);
+            c.insertLast(Is(len > 1 && Abs(tx / len - fx) < 0.001 && Abs(ty / len - fy) < 0.001 && Abs(tz / len - fz) < 0.001,
+                            "Editor::CurvePoints point " + i + " " + (k == 0 ? "arrive" : "leave") + " tangent not along the piece's forward in the world: " + tx + "," + ty + "," + tz));
+        }
+    }
+    return All(c);
+}
+
 string All(const array<string> &in checks)
 {
     string failures = "";
@@ -1590,8 +1624,9 @@ void RegisterCustomize()
                                Is(Cosmetics::EquipExtra("api-arms", "api-tests.arms") && Cosmetics::EquippedExtra("api-arms") == "api-tests.arms",
                                   "Cosmetics::EquippedExtra '" + Cosmetics::EquippedExtra("api-arms") + "' after Cosmetics::EquipExtra")};
             string failed = All(c);
-            if (failed != "")
+            if (failed != PASS)
                 return failed;
+            Console::Run("cosmode local");          // extras are local only: the public preview shows the public look
             step = 1;
             return WAIT;
         }
@@ -1600,6 +1635,7 @@ void RegisterCustomize()
             return WAIT;
         bool off = Cosmetics::EquipExtra("api-arms", "") && Cosmetics::EquippedExtra("api-arms") == "";
         Cosmetics::EquipExtra("api-arms", wornArms);
+        Console::Run("cosmode public");
         return Is(off, "Cosmetics::EquipExtra(\"\") left '" + Cosmetics::EquippedExtra("api-arms") + "'");
     }, 20);
 }
@@ -3117,6 +3153,7 @@ void RegisterWorkshop()
 
 // --- editor ---------------------------------------------------------------------------------------------------------------------
 int piece = -1;
+array<int> uAllPieces;          // every piece of the editor's map when the editor phase began
 array<int> uGroupPieces;         // the pieces the undo step and group tests placed
 
 // The pieces a test placed (uGroupPieces) taken away, then the failure (if any) passed on: a failing test leaves nothing
@@ -3148,6 +3185,37 @@ void RegisterEditor()
         array<string> c = {Is(Editor::IsOpen(), "Editor::IsOpen false"), Is(pieces.length() > 0, "Editor::Pieces empty"), Is(Editor::PieceClass(piece).findFirst("_C") > 0, "Editor::PieceClass '" + Editor::PieceClass(piece) + "'"),
                            Is(Editor::MapName() != "", "Editor::MapName empty for a saved map"), Is(!Editor::IsTesting(), "Editor::IsTesting true while editing"),
                            Is(!Editor::Typing(), "Editor::Typing true with no text box focused"), Is(Editor::Placed().length() == 0, "Editor::Placed not empty with nothing placed")};
+        uAllPieces = pieces;
+        return All(c);
+    });
+    // Since Ballest 0.4.3 most pieces are dormant (no actor until edited): every id from Editor::Pieces must still work
+    // on later frames, not just in the frame it was listed.
+    Add("editor", "Editor piece ids stay valid", "Editor::Pieces,Editor::GetLocation,Editor::PieceClass", function() {
+        if (step == 0)
+        {
+            t0 = Host::Time();
+            step = 1;
+            return WAIT;
+        }
+        if (Elapsed() < 1)
+            return WAIT;
+        int bad = 0;
+        string first = "";
+        double x, y, z;
+        for (uint i = 0; i < uAllPieces.length(); i++)
+            if (!Editor::GetLocation(uAllPieces[i], x, y, z) || Editor::PieceClass(uAllPieces[i]).findFirst("_C") < 0)
+            {
+                bad++;
+                if (first == "")
+                    first = "" + uAllPieces[i];
+            }
+        array<int>@ now = Editor::Pieces();
+        int missing = 0;
+        for (uint i = 0; i < uAllPieces.length(); i++)
+            if (now.find(uAllPieces[i]) < 0)
+                missing++;
+        array<string> c = {Is(bad == 0, bad + " of " + uAllPieces.length() + " piece ids no longer work a second later (first " + first + ")"),
+                           Is(missing == 0 && now.length() == uAllPieces.length(), "Editor::Pieces a second later: " + now.length() + " pieces, " + missing + " of the first list missing")};
         return All(c);
     });
     Add("editor", "Editor compatible native palette materials", "Editor::CanRecolorMaterial,Editor::RecolorPiece", function() {
@@ -3167,10 +3235,15 @@ void RegisterEditor()
         bool first = Editor::RecolorPiece(id, original, red);
         bool missing = Editor::RecolorPiece(id, original, blue);
         bool second = Editor::RecolorPiece(id, red, blue);
+        bool shows = false;
+        for (int slot = 0; slot < 8 && !shows; slot++)
+            shows = Editor::GetMaterial(id, slot) == "MI_Env_Blue_Smooth";
         array<string> noClasses;
         array<double> noTransforms;
         Editor::ReplacePieces(added, noClasses, noTransforms);
-        return Is(!unknown && first && !missing && second, "Expected only matching slots on an existing piece to change");
+        array<string> c = {Is(!unknown && first && !missing && second, "Expected only matching slots on an existing piece to change"),
+                           Is(shows, "Editor::RecolorPiece: no slot of the piece shows MI_Env_Blue_Smooth after recolouring it blue")};
+        return All(c);
     });
     Add("editor", "Editor move and turn a piece", "Editor::GetLocation,Editor::SetLocation,Editor::GetRotation,Editor::SetRotation", function() {
         double x, y, z, p, w, r;
@@ -3250,6 +3323,8 @@ void RegisterEditor()
             id3 = Editor::HistoryMoves();
             if (!Editor::Undo())
                 return "Editor::Undo false in the editor";
+            if (int(Editor::Pieces().length()) != id2 - 1)       // the list is current in the same call
+                return "Editor::Pieces right after Editor::Undo: " + Editor::Pieces().length() + " pieces, want " + (id2 - 1);
             t0 = Host::Time();
             step = 1;
             return WAIT;
@@ -3272,10 +3347,200 @@ void RegisterEditor()
             return WAIT;
         array<int> none;
         Editor::Select(none);
+        // the redone piece: back where it was pasted, at scale x 2
+        double x, y, z, px, py, pz, sx = 0, sy, sz;
+        Editor::GetLocation(piece, x, y, z);
+        array<int>@ all = Editor::Pieces();
+        int back = -1;
+        for (uint i = 0; i < all.length() && back < 0; i++)
+            if (Editor::PieceClass(all[i]) == Editor::PieceClass(piece) && Editor::GetLocation(all[i], px, py, pz) &&
+                Abs(px - x) < 0.5 && Abs(py - y) < 0.5 && Abs(pz - z - 6000) < 0.5)
+                back = all[i];
+        Editor::GetScale(back, sx, sy, sz);
         array<string> c = {Near(Editor::HistoryMoves(), id3 + 2, "Editor::HistoryMoves after Editor::Redo"),
-                           Is(int(Editor::Pieces().length()) == id2, "Editor::Redo: " + Editor::Pieces().length() + " pieces, want " + id2)};
+                           Is(int(Editor::Pieces().length()) == id2, "Editor::Redo: " + Editor::Pieces().length() + " pieces, want " + id2),
+                           Is(back >= 0, "Editor::Redo: the pasted piece isn't back where it was"),
+                           Near(sx, 2, "Editor::Redo: the pasted piece's scale x", 0.001)};
         return All(c);
     });
+    // What a plugin reported on Ballest 0.4.3: undo said yes but the pieces and their transforms didn't match. Moves,
+    // a turn and a delete, each undone and redone, checked by exact transforms and by the piece list.
+    Add("editor", "Editor undo and redo restore moves and deletes", "Editor::SetLocation,Editor::SetRotation,Editor::Undo,Editor::Redo,Editor::ReplacePieces,Editor::Pieces,Editor::BeginUndoStep,Editor::EndUndoStep", function() {
+        const string cube = "/Game/LevelEditor/PackageAssets/MultiplayerLevelEditor/ExampleObjects/BallestPieces/BP_Prim_Cube.BP_Prim_Cube_C";
+        double x, y, z, pitch, yaw, roll;
+        if (step > 0 && Elapsed() < 1)
+            return WAIT;
+        if (step == 0)
+        {
+            Editor::GetLocation(piece, x, y, z);
+            array<string> classes = {cube};
+            array<double> transforms = {x + 3000, y, z + 9000, 0, 0, 0, 1, 1, 1};
+            Editor::BeginUndoStep("api place");
+            array<int>@ made = Editor::PlacePieces(classes, transforms);
+            Editor::EndUndoStep();
+            if (made.length() != 1 || made[0] < 0)
+                return "Editor::PlacePieces placed nothing";
+            id1 = made[0];
+            uGroupPieces = made;
+            Editor::GetLocation(id1, d1, d2, d3);
+            id2 = Editor::Pieces().length();
+            step = 1;
+        }
+        else if (step == 1)
+        {
+            if (Editor::Pieces().find(id1) < 0)
+                return Cleanup("Editor::Pieces doesn't list the placed piece");
+            Editor::BeginUndoStep("api move");
+            bool moved = Editor::SetLocation(id1, d1 + 300, d2 + 200, d3 + 100) && Editor::SetRotation(id1, 0, 30, 0);
+            Editor::EndUndoStep();
+            if (!moved)
+                return Cleanup("Editor::SetLocation / SetRotation false");
+            Editor::GetLocation(id1, x, y, z);
+            Editor::GetRotation(id1, pitch, yaw, roll);
+            if (Abs(x - d1 - 300) > 0.01 || Abs(z - d3 - 100) > 0.01 || Abs(yaw - 30) > 0.01)
+                return Cleanup("Editor::SetLocation/SetRotation: at " + x + "," + y + "," + z + " yaw " + yaw);
+            id3 = Editor::HistoryMoves();
+            if (!Editor::Undo())
+                return Cleanup("Editor::Undo false");
+            Editor::GetLocation(id1, x, y, z);          // current in the same call
+            if (Abs(x - d1) > 0.01 || Abs(z - d3) > 0.01)
+                return Cleanup("Editor::GetLocation right after Editor::Undo of a move: " + x + "," + y + "," + z + ", want " + d1 + "," + d2 + "," + d3);
+            step = 2;
+        }
+        else if (step == 2)
+        {
+            if (!Editor::GetLocation(id1, x, y, z) || !Editor::GetRotation(id1, pitch, yaw, roll))
+                return Cleanup("Editor::Undo of a move: the piece's id no longer works");
+            array<string> c = {Near(x, d1, "Editor::Undo of a move: x", 0.01), Near(y, d2, "Editor::Undo of a move: y", 0.01),
+                               Near(z, d3, "Editor::Undo of a move: z", 0.01), Near(yaw, 0, "Editor::Undo of a turn: yaw", 0.01),
+                               Is(int(Editor::Pieces().length()) == id2 && Editor::Pieces().find(id1) >= 0, "Editor::Undo of a move: " + Editor::Pieces().length() + " pieces, want " + id2),
+                               Is(Editor::HistoryMoves() == id3 + 1, "Editor::HistoryMoves after Undo")};
+            string r = All(c);
+            if (r != PASS)
+                return Cleanup(r);
+            if (!Editor::Redo())
+                return Cleanup("Editor::Redo false");
+            step = 3;
+        }
+        else if (step == 3)
+        {
+            Editor::GetLocation(id1, x, y, z);
+            Editor::GetRotation(id1, pitch, yaw, roll);
+            array<string> c = {Near(x, d1 + 300, "Editor::Redo of a move: x", 0.01), Near(y, d2 + 200, "Editor::Redo of a move: y", 0.01),
+                               Near(z, d3 + 100, "Editor::Redo of a move: z", 0.01), Near(yaw, 30, "Editor::Redo of a turn: yaw", 0.01)};
+            string r = All(c);
+            if (r != PASS)
+                return Cleanup(r);
+            // the move is in the game's own record of the piece, not only on its actor: a prefab of it and another
+            // piece (saved from the editor's records) has them as far apart as their actors are
+            double ox, oy, oz;
+            Editor::GetLocation(piece, ox, oy, oz);
+            array<int> both = {id1, piece};
+            Editor::Select(both);
+            string reply, removed;
+            Prefabs::Save("api_tests_move", true, reply);
+            string text = Prefabs::Read("api_tests_move");
+            Prefabs::Delete("api_tests_move", removed);
+            array<int> none;
+            Editor::Select(none);
+            double ex = Json::Number(text, "items.0.transform.location.0", 0) - Json::Number(text, "items.1.transform.location.0", 0);
+            double ey = Json::Number(text, "items.0.transform.location.1", 0) - Json::Number(text, "items.1.transform.location.1", 0);
+            double ez = Json::Number(text, "items.0.transform.location.2", 0) - Json::Number(text, "items.1.transform.location.2", 0);
+            double recorded = Math::sqrt(ex * ex + ey * ey + ez * ez);
+            double actual = Math::sqrt((x - ox) * (x - ox) + (y - oy) * (y - oy) + (z - oz) * (z - oz));
+            if (Json::Count(text, "items") != 2 || Abs(recorded - actual) > 0.5)
+                return Cleanup("Editor::SetLocation: the editor's record has the pieces " + recorded + " apart, their actors " + actual + " (" + reply + ")");
+            array<int> gone = {id1};
+            array<string> noClasses;
+            array<double> noTransforms;
+            Editor::BeginUndoStep("api delete");
+            Editor::ReplacePieces(gone, noClasses, noTransforms);
+            Editor::EndUndoStep();
+            uGroupPieces.resize(0);
+            step = 4;
+        }
+        else if (step == 4)
+        {
+            if (int(Editor::Pieces().length()) != id2 - 1 || Editor::Pieces().find(id1) >= 0)
+                return "Editor::ReplacePieces (delete): " + Editor::Pieces().length() + " pieces, want " + (id2 - 1);
+            if (!Editor::Undo())
+                return "Editor::Undo false after a delete";
+            step = 5;
+        }
+        else
+        {
+            // the deleted piece is back where it was moved to, turned as it was
+            array<int>@ all = Editor::Pieces();
+            int back = -1;
+            for (uint i = 0; i < all.length() && back < 0; i++)
+                if (Editor::PieceClass(all[i]) == "BP_Prim_Cube_C" && Editor::GetLocation(all[i], x, y, z) &&
+                    Abs(x - d1 - 300) < 0.01 && Abs(y - d2 - 200) < 0.01 && Abs(z - d3 - 100) < 0.01)
+                    back = all[i];
+            if (back >= 0)
+                uGroupPieces = {back};
+            Editor::GetRotation(back, pitch, yaw, roll);
+            array<string> c = {Is(int(all.length()) == id2, "Editor::Undo of a delete: " + all.length() + " pieces, want " + id2),
+                               Is(back >= 0, "Editor::Undo of a delete: the piece isn't back where it was"),
+                               Near(yaw, 30, "Editor::Undo of a delete: yaw", 0.01)};
+            return Cleanup(All(c));
+        }
+        t0 = Host::Time();
+        return WAIT;
+    }, 20);
+    // Since Ballest 0.4.3 a piece that is deselected goes dormant (its actor destroyed, another made when it's next
+    // needed): its id must still be the same piece, and Editor::Pieces must still list it under that id.
+    Add("editor", "Editor piece ids survive selection changes", "Editor::Select,Editor::Selection,Editor::GetLocation,Editor::Pieces", function() {
+        const string cube = "/Game/LevelEditor/PackageAssets/MultiplayerLevelEditor/ExampleObjects/BallestPieces/BP_Prim_Cube.BP_Prim_Cube_C";
+        double x, y, z;
+        if (step > 0 && Elapsed() < 1)
+            return WAIT;
+        if (step == 0)
+        {
+            Editor::GetLocation(piece, x, y, z);
+            array<string> classes = {cube, cube};
+            array<double> transforms = {x + 6000, y, z + 9000, 0, 0, 0, 1, 1, 1, x + 7500, y, z + 9000, 0, 0, 0, 1, 1, 1};
+            array<int>@ made = Editor::PlacePieces(classes, transforms);
+            uGroupPieces = made;
+            if (made.length() != 2 || made[0] < 0 || made[1] < 0)
+                return Cleanup("Editor::PlacePieces placed " + made.length());
+            id1 = made[0];
+            id2 = made[1];
+            Editor::Select(made);
+            step = 1;
+        }
+        else if (step == 1)
+        {
+            array<int> one = {id1};
+            Editor::Select(one);            // the other deselected
+            step = 2;
+        }
+        else if (step == 2)
+        {
+            array<int> none;
+            Editor::Select(none);           // both deselected
+            step = 3;
+        }
+        else
+        {
+            Editor::GetLocation(piece, x, y, z);
+            double ax = 0, ay = 0, az = 0, bx = 0, by = 0, bz = 0;
+            bool a = Editor::GetLocation(id1, ax, ay, az);
+            bool b = Editor::GetLocation(id2, bx, by, bz);
+            array<int>@ all = Editor::Pieces();
+            array<int> both = {id1, id2};
+            Editor::Select(both);
+            array<int>@ sel = Editor::Selection();
+            array<int> none;
+            Editor::Select(none);
+            array<string> c = {Is(a && b, "Editor::GetLocation of deselected pieces: " + a + "/" + b),
+                               Near(ax, x + 6000, "the first piece's x after it was deselected", 0.5), Near(bx, x + 7500, "the second piece's x after it was deselected", 0.5),
+                               Is(all.find(id1) >= 0 && all.find(id2) >= 0, "Editor::Pieces lacks the deselected pieces' ids"),
+                               Is(sel.length() == 2 && sel.find(id1) >= 0 && sel.find(id2) >= 0, "Editor::Selection after selecting them again: " + sel.length() + " pieces, ids match " + (sel.find(id1) >= 0) + "/" + (sel.find(id2) >= 0))};
+            return Cleanup(All(c));
+        }
+        t0 = Host::Time();
+        return WAIT;
+    }, 15);
     Add("editor", "Editor material library", "Editor::PaletteMaterials,Editor::GreyTexture", function() {
         array<string>@ lines = Editor::PaletteMaterials();
         if (lines.length() == 0)
@@ -3305,7 +3570,7 @@ void RegisterEditor()
         Editor::GetLocation(piece, x, y, z);
         array<string> classes = {cube, curve, tube};
         array<double> transforms = {x, y, z + 11000, 0, 0, 0, 1, 1, 1,
-                                    x + 2000, y, z + 11000, 0, 0, 0, 1, 1, 1,
+                                    x + 2000, y + 300, z + 11000, 20, 90, 0, 1, 1, 1,     // moved and turned: the points are in the world
                                     x + 4000, y, z + 11000, 0, 0, 0, 1, 1, 1};
         array<int>@ made = Editor::PlacePieces(classes, transforms);
         array<int> placed;
@@ -3322,6 +3587,7 @@ void RegisterEditor()
         array<string> c = {Is(cubeData == "" && cubePoints == "", "Editor::CurveData / CurvePoints of a cube not empty: '" + cubeData + "' '" + cubePoints + "'"),
                            Is(data.findFirst("points") >= 0, "Editor::CurveData of a mesh curve: '" + data + "'"),
                            Is(points.findFirst("\"points\":[{") >= 0 && points.findFirst("\"leave\"") > 0, "Editor::CurvePoints of a mesh curve: '" + points + "'"),
+                           CurveInWorld(data, points, x + 2000, y + 300, z + 11000, 20, 90),
                            Is(tubeSockets.findFirst("\"Entrance\"") >= 0 && tubeSockets.findFirst("\"Exit\"") >= 0, "Editor::Sockets of a tube has no Entrance and Exit: '" + tubeSockets + "'"),
                            Is(cubeSockets.findFirst("[") == 0, "Editor::Sockets of a cube isn't a list: '" + cubeSockets + "'"),
                            Is(Editor::Sockets(-5) == "" && Editor::CurveData(-5) == "" && Editor::ItemName(-5) == "", "Editor:: item reads of a non-piece not empty"),
@@ -3365,7 +3631,7 @@ void RegisterEditor()
                                Is(notLibrary, "Editor::SetMaterial took a material that isn't the editor's library's"),
                                Is(refused.length() == 1 && refused[0] == -1, "Editor::PlacePieces placed a class that isn't a piece")};
             string result = All(c);
-            if (result != "")
+            if (result != PASS)
                 return Cleanup(result);
             id1 = made[0];
             id3 = made[1];
@@ -3386,7 +3652,7 @@ void RegisterEditor()
                                Near(sy, 2, "Editor::PlacePieces: the second piece's scale y", 0.001),
                                Near(yaw, 45, "Editor::PlacePieces: the second piece's yaw", 0.01)};
             string result = All(c);
-            if (result != "")
+            if (result != PASS)
                 return Cleanup(result);
             Editor::Undo();                 // the whole step in one undo
             t0 = Host::Time();
@@ -3413,6 +3679,31 @@ void RegisterEditor()
                 return WAIT;
             if (int(Editor::Pieces().length()) != id2 + 2)
                 return Cleanup("Editor::BeginUndoStep: one Editor::Redo gave " + Editor::Pieces().length() + " pieces, want " + (id2 + 2));
+            // the redone pieces as they were placed: red at z + 7000, blue turned 45 and twice as deep 1500 along
+            double x, y, z, px, py, pz;
+            Editor::GetLocation(piece, x, y, z);
+            array<int>@ all = Editor::Pieces();
+            int a = -1, b = -1;
+            for (uint i = 0; i < all.length(); i++)
+            {
+                if (Editor::PieceClass(all[i]) != "BP_Prim_Cube_C" || !Editor::GetLocation(all[i], px, py, pz) || Abs(pz - z - 7000) > 0.5 || Abs(py - y) > 0.5)
+                    continue;
+                if (Abs(px - x) < 0.5)
+                    a = all[i];
+                else if (Abs(px - x - 1500) < 0.5)
+                    b = all[i];
+            }
+            double sx = 0, sy = 0, sz = 0, pitch = 0, yaw = 0, roll = 0;
+            Editor::GetScale(b, sx, sy, sz);
+            Editor::GetRotation(b, pitch, yaw, roll);
+            array<string> c = {Is(a >= 0 && b >= 0, "Editor::Redo of the step: the pieces aren't back where they were placed"),
+                               Is(Editor::GetMaterial(a) == "MI_Env_Red_Smooth", "Editor::Redo of the step: the first piece shows '" + Editor::GetMaterial(a) + "'"),
+                               Is(Editor::GetMaterial(b) == "MI_Env_Blue_Smooth", "Editor::Redo of the step: the second piece shows '" + Editor::GetMaterial(b) + "'"),
+                               Near(sy, 2, "Editor::Redo of the step: the second piece's scale y", 0.001),
+                               Near(yaw, 45, "Editor::Redo of the step: the second piece's yaw", 0.01)};
+            string redone = All(c);
+            if (redone != PASS)
+                return Cleanup(redone);
             Editor::Undo();                 // the map as it was
             t0 = Host::Time();
             step = 4;
@@ -3422,7 +3713,7 @@ void RegisterEditor()
             return WAIT;
         if (int(Editor::Pieces().length()) != id2)
             return Cleanup("Editor::Undo after the redo left " + Editor::Pieces().length() + " pieces, want " + id2);
-        return "";
+        return PASS;
     });
     Add("editor", "Editor groups", "Editor::GroupSelection,Editor::NameSelectionGroup,Editor::SelectionGroupName", function() {
         const string cube = "/Game/LevelEditor/PackageAssets/MultiplayerLevelEditor/ExampleObjects/BallestPieces/BP_Prim_Cube.BP_Prim_Cube_C";
@@ -3522,13 +3813,28 @@ void RegisterEditor()
             if (!moved || Math::abs(bx - ax - 100) > 0.5 || Math::abs(by - ay) > 0.5 || Math::abs(bz - az - 50) > 0.5
                 || Editor::Selection().length() != 2)
                 return "Editor::MoveSelection " + moved + ": moved by " + (bx - ax) + "," + (by - ay) + "," + (bz - az);
-            Editor::Undo();
+            id1 = made[0];
+            id2 = made[1];
+            d1 = ax; d2 = ay; d3 = az;
+            Editor::Undo();                 // the move
             t0 = Host::Time();
             step = 1;
             return WAIT;
         }
         if (Elapsed() < 1)
             return WAIT;
+        if (step == 1)
+        {
+            double cx, cy, cz;
+            if (!Editor::GetLocation(id2, cx, cy, cz) || Abs(cx - d1) > 0.5 || Abs(cy - d2) > 0.5 || Abs(cz - d3) > 0.5)
+                return "Editor::Undo of Editor::MoveSelection: the piece is at " + cx + "," + cy + "," + cz + ", want " + d1 + "," + d2 + "," + d3;
+            Editor::Undo();                 // the prefab
+            t0 = Host::Time();
+            step = 2;
+            return WAIT;
+        }
+        if (Editor::Pieces().find(id1) >= 0 || Editor::Pieces().find(id2) >= 0)
+            return "Editor::Undo of Prefabs::Spawn: the prefab's pieces are still there";
         string r1, r2;
         bool gone1 = Prefabs::Delete("api_tests_prefab", r1), gone2 = Prefabs::Delete("api_tests_copy", r2);
         array<int> none;
@@ -3606,6 +3912,15 @@ void RegisterEditor()
                 return WAIT;
             if (Editor::HistoryMoves() != id3 + 1 || int(Editor::Pieces().length()) != id2 || Editor::Pieces().find(id1) >= 0)
                 return "Editor::ReplacePieces: one undo left " + Editor::Pieces().length() + " pieces (want " + id2 + "), new piece there " + (Editor::Pieces().find(id1) >= 0);
+            double x, y, z, px, py, pz;
+            Editor::GetLocation(piece, x, y, z);
+            array<int>@ all = Editor::Pieces();
+            bool back = false;
+            for (uint i = 0; i < all.length() && !back; i++)
+                back = Editor::PieceClass(all[i]) == Editor::PieceClass(piece) && Editor::GetLocation(all[i], px, py, pz) &&
+                       Abs(px - x) < 0.5 && Abs(py - y) < 0.5 && Abs(pz - z - 7000) < 0.5;
+            if (!back)
+                return "Editor::ReplacePieces: the undo didn't bring the replaced piece back at z + 7000";
             Editor::Redo();
             t0 = Host::Time();
             step = 3;

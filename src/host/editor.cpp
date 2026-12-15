@@ -10,6 +10,7 @@
 #include <cstring>
 #include <deque>
 #include <functional>
+#include <array>
 #include <cctype>
 #include <map>
 #include <set>
@@ -47,6 +48,8 @@ eng::Weak gKnownHandler;
 std::vector<int> gPlaced;
 int gStepDepth = 0;            // a plugin undo step: how deep, and whether it opened the history (see BeginUndoStep)
 bool gStepOpened = false;
+bool gStepPainted = false;              // the open step painted a piece (its entry comes a frame later)
+uint64_t gStepEndAt = 0;                 // a painted step held open in the game's history until this frame
 int gStepOwner = -1;           // the plugin whose step it is (plugins::Current() when it began)
 // Pieces a plugin placed with PlacePieces that the handler doesn't list yet (it lists new pieces in AllActors only
 // once their history step ends): Resolve takes them too, so a plugin can paint, move or group what it just placed.
@@ -100,23 +103,122 @@ Obj Pawn() {
 Obj Handler() { return eng::Get(gHandler); }
 
 std::vector<Obj> AllActors();
+// --- piece ids ---------------------------------------------------------------------------------------------------
+// A piece's id is the object index of the first actor the host saw for it. Since the game's 0.4.3 update a piece's
+// actor doesn't last: a piece that is deselected goes dormant (its actor destroyed) and gets a new actor when it is
+// next needed (measured: select two, then one, and the other's actor was gone; made again, it had a new index). So an
+// id stays with the piece itself, the editor's item (SKGMLEItemRef: its Identity GUID), and is resolved to whatever
+// actor the item has now, made again if it is dormant. Builds without items keep plain object indices.
+namespace {
+using ItemGuid = std::array<uint32_t, 4>;
+struct PieceId {
+    eng::Weak actor;            // its actor when last seen
+    ItemGuid guid{};
+    bool hasGuid = false;
+};
+std::unordered_map<int, PieceId> gPieceIds;          // id -> the piece
+std::unordered_map<int, int> gIdOfIndex;             // an actor's object index -> its piece's id
+std::map<ItemGuid, int> gIdOfGuid;                   // an item -> its piece's id
+bool gForceMaterialize = false;         // a piece's id needs its dormant piece made an actor now
+int gNextPieceId = 0x40000000;                       // ids not taken from an object index (that index was another's)
+eng::Weak gIdsForHandler;                            // the editor the ids are for: a new one starts them again
+
+Obj ItemLibrary(Obj* makeRef, Obj* resolve, Obj* materialize, Obj* isDormant) {
+    Obj lib = eng::FindCdo("SKGMLEItemLibrary");
+    static eng::Weak forLib;
+    static Obj mk = nullptr, rs = nullptr, mt = nullptr, dm = nullptr;
+    if (lib && eng::Get(forLib) != lib) {
+        forLib = eng::MakeWeak(lib);
+        mk = eng::FunctionOn(lib, "MakeItemRef");
+        rs = eng::FunctionOn(lib, "ResolveItemActor");
+        mt = eng::FunctionOn(lib, "MaterializeItem");
+        dm = eng::FunctionOn(lib, "IsItemDormant");
+    }
+    *makeRef = mk, *resolve = rs, *materialize = mt, *isDormant = dm;
+    return lib && mk && rs && mt && dm ? lib : nullptr;
+}
+// the editor item an actor is, if this build has items
+bool GuidOf(Obj actor, ItemGuid* out) {
+    Obj mk, rs, mt, dm;
+    Obj lib = ItemLibrary(&mk, &rs, &mt, &dm);
+    if (!lib || !actor) return false;
+    eng::Params p(mk);
+    if (!p.Set("Actor", &actor, sizeof actor) || !eng::Invoke(lib, p)) return false;
+    size_t size = 0;
+    const uint8_t* r = p.Return(&size);
+    if (!r || size < sizeof(ItemGuid)) return false;
+    std::memcpy(out->data(), r, sizeof(ItemGuid));
+    return (*out)[0] | (*out)[1] | (*out)[2] | (*out)[3];
+}
+void IdsForThisEditor() {
+    Obj handler = Handler();
+    if (eng::Get(gIdsForHandler) == handler) return;
+    gIdsForHandler = eng::MakeWeak(handler);
+    gPieceIds.clear();
+    gIdOfIndex.clear();
+    gIdOfGuid.clear();
+}
+}  // namespace
+
+int IdOf(Obj actor) {
+    if (!actor) return -1;
+    IdsForThisEditor();
+    const eng::Weak weak = eng::MakeWeak(actor);
+    if (auto known = gIdOfIndex.find(weak.index); known != gIdOfIndex.end()) {
+        auto piece = gPieceIds.find(known->second);
+        if (piece != gPieceIds.end() && eng::Get(piece->second.actor) == actor) return known->second;
+    }
+    PieceId piece;
+    piece.actor = weak;
+    piece.hasGuid = GuidOf(actor, &piece.guid);
+    int id = -1;
+    if (piece.hasGuid)
+        if (auto byGuid = gIdOfGuid.find(piece.guid); byGuid != gIdOfGuid.end()) id = byGuid->second;   // a new actor for a piece seen before
+    if (id < 0) id = gPieceIds.count(weak.index) ? gNextPieceId++ : weak.index;
+    gPieceIds[id] = piece;
+    gIdOfIndex[weak.index] = id;
+    if (piece.hasGuid) gIdOfGuid[piece.guid] = id;
+    return id;
+}
+
 Obj Resolve(int id) {
     static eng::Weak actorClass;
     if (!eng::Get(actorClass)) actorClass = eng::MakeWeak(eng::FindClass("Actor"));
     if (!Handler() || race::EditorTesting()) return nullptr;            // the editor, not a run
-    Obj o = id >= 0 && id < eng::NumObjects() ? eng::ObjectAt(id) : nullptr;
-    if (!o || !eng::IsA(o, eng::Get(actorClass))) return nullptr;
-    for (Obj piece : AllActors())                                      // a placed piece, nothing else
-        if (piece == o) return o;
+    IdsForThisEditor();
+    Obj o = nullptr;
+    if (auto known = gPieceIds.find(id); known != gPieceIds.end()) {
+        o = eng::Get(known->second.actor);
+    } else {
+        o = id >= 0 && id < 0x40000000 && id < eng::NumObjects() ? eng::ObjectAt(id) : nullptr;
+        if (o && IdOf(o) != id) o = nullptr;                            // that object is another piece's now
+    }
+    const std::vector<Obj> listed = AllActors();
+    if (o && eng::IsA(o, eng::Get(actorClass)) && std::find(listed.begin(), listed.end(), o) != listed.end())
+        return o;                                                       // a placed piece, nothing else
+    // Its actor is gone or no longer the piece's (the piece went dormant and has another now): the piece's listed
+    // actor, found by its item (IdOf keeps it). Looked for before the pieces placed a moment ago, as a placed piece
+    // that went dormant since is one of those (measured: its old actor stays, at the origin).
+    auto known = gPieceIds.find(id);
+    const bool byItem = known != gPieceIds.end() && known->second.hasGuid;
+    if (byItem)
+        for (Obj a : listed)
+            if (IdOf(a) == id) return a;
     for (const JustPlaced& p : gJustPlaced)                             // or one a plugin placed a moment ago
-        if (eng::Get(p.actor) == o) return o;
+        if (o && eng::Get(p.actor) == o) return o;
+    if (!byItem) return nullptr;
+    // dormant: its actor made the way the list makes dormant pieces' (the game's own item refs; one made by hand
+    // came at the origin, measured)
+    gForceMaterialize = true;
+    PiecesChanged();
+    for (Obj a : AllActors())
+        if (IdOf(a) == id) return a;
     return nullptr;
 }
 
 // The editor, open and not in a test run: what a plugin's edits need.
 bool Editing() { return Handler() && !race::EditorTesting(); }
 
-int IdOf(Obj actor) { return eng::MakeWeak(actor).index; }
 
 // A TArray<AActor*> returned by value: { data, num, max }.
 std::vector<Obj> ObjArray(const uint8_t* tarray) {
@@ -151,8 +253,9 @@ std::vector<Obj> AllActors() {
         materializedThisFrame = false;
         eng::Call(handler, "GetAllActors", uint8_t{1}, uint8_t{1});
     }
-    if (!materializedThisFrame && plugins::Current() >= 0) {
+    if ((!materializedThisFrame && plugins::Current() >= 0) || gForceMaterialize) {
         materializedThisFrame = true;
+        gForceMaterialize = false;
         MaterializeDormantItems();
     }
     return eng::ReadObjArray(handler, "AllActors");
@@ -200,8 +303,9 @@ void MaterializeDormantItems() {
             continue;
         eng::Params m(materialize);
         if (m.Set("WorldContext", &context, sizeof context) && m.Set("Item", items.data() + k, static_cast<size_t>(itemSize)) &&
-            eng::Invoke(lib, m) && m.ReturnObj())
+            eng::Invoke(lib, m) && m.ReturnObj()) {
             ++made;
+        }
     }
     if (made > 0) {
         static int told = 0;
@@ -501,6 +605,7 @@ void MoveDrops();          // pieces from SpawnPieces falling into place: furthe
 void BeginSpawnBatch();    // SpawnPieces' UI refreshes held to the end: further down
 void EndSpawnBatch();
 }  // namespace
+void FlushHeldStep();
 
 // A step a plugin left open is closed right after the plugins' code in the same host frame (AfterPlugins), before the
 // game's next tick, so the player's own edits (and a Create Together joiner's) never join it.
@@ -522,9 +627,13 @@ void CloseStepOf(int owner) {
 }
 
 void PiecesChanged() { gPiecesStale = true; }
+void BeforeHistoryWrite() { if (gStepDepth == 0) FlushHeldStep(); }
 
+void FlushHeldStep();
 void Frame() {
     ++gFrameNo;
+    if (gStepEndAt && gFrameNo >= gStepEndAt) FlushHeldStep();
+
     CloseOpenStep("at the next frame");
     Obj pawn = Pawn();
     gHandler = eng::MakeWeak(pawn ? eng::ReadObj(pawn, "SKGMLEHandler") : nullptr);
@@ -587,6 +696,7 @@ bool gNetworked = false;
 void SetNetworked(bool on) { gNetworked = on; }
 bool Networked() { return gNetworked; }
 bool SetTransformThroughEditor(Obj actor, const Vec3& at, const Rot& turn, const Vec3* withScale = nullptr) {
+    if (gStepDepth == 0) FlushHeldStep();   // (a painted step still held: closed before this writes the history)
     Obj handler = Handler();
     if (!handler || !actor) return false;
     struct ItemTransform {                                          // FSKGMLEItemTransform (0x70 bytes): actor, transform at 0x10
@@ -676,6 +786,7 @@ bool CanRecolorMaterial(const std::string& original, const std::string& paletteM
 }
 
 bool RecolorPiece(int id, const std::string& original, const std::string& paletteMaterial) {
+    if (gStepDepth == 0) FlushHeldStep();   // (a painted step still held: closed before this writes the history)
     Obj actor = Resolve(id);
     if (!actor || gNetworked) return false;
     Obj material = CompatiblePaletteMaterial(original, paletteMaterial);
@@ -728,6 +839,7 @@ bool SetRotation(int id, const Rot& rotation) {
 }
 
 bool Undo() {
+    FlushHeldStep();
     const bool ok = Handler() && eng::Call(Handler(), "Undo").Invoked();
     gPiecesStale = true;
     return ok;
@@ -742,8 +854,10 @@ bool Undo() {
 
 bool RefusedForJoiner(const char* what);
 bool StepOpen() { return gStepDepth > 0; }
+void FlushHeldStep();
 bool BeginUndoStep(const std::string& description) {
     if (RefusedForJoiner("an undo step from a plugin")) return false;
+    if (gStepDepth == 0) FlushHeldStep();
     Obj handler = Handler();
     if (!handler || race::EditorTesting()) return false;
     if (gStepDepth > 0) {
@@ -765,9 +879,25 @@ void EndUndoStep() {
     if (gStepDepth == 0 || (gStepOwner >= 0 && gStepOwner != plugins::Current())) return;
     if (--gStepDepth > 0) return;
     gStepOwner = -1;
-    if (gStepOpened && Handler()) eng::Call(Handler(), "EndHistoryIfOpened", uint8_t{1});
     gPiecesStale = true;
+    if (gStepOpened && gStepPainted && Handler()) {
+        // The game records a paint (Server_ApplyMaterial) one frame later, not inside the open step (measured on
+        // 0.4.3: the step closed, then the paint's own entry a frame after, so one Ctrl+Z took back only the paint).
+        // So a step that painted stays open in the game's history for two more frames, until that entry has joined it;
+        // anything else that writes the history first (another step, an undo or redo, the player's Ctrl+Z / Ctrl+Y,
+        // a paste, a paint outside a step) closes it then.
+        gStepEndAt = gFrameNo + 2;
+    } else if (gStepOpened && Handler()) {
+        eng::Call(Handler(), "EndHistoryIfOpened", uint8_t{1});
+    }
     gStepOpened = false;
+    gStepPainted = false;
+}
+void FlushHeldStep() {
+    if (!gStepEndAt) return;
+    gStepEndAt = 0;
+    if (Obj handler = Handler()) eng::Call(handler, "EndHistoryIfOpened", uint8_t{1});
+    gPiecesStale = true;
 }
 eng::Obj OwnHandler() { return Handler(); }
 uintptr_t UndoOriginalRva(bool redo);
@@ -856,6 +986,7 @@ bool gRefreshBreakdown = false;           // test: each held refresh logged (End
 void SetRefreshBreakdown(bool on) { gRefreshBreakdown = on; }
 std::string WakeStatus() { return "woken=" + std::to_string(gWoken) + "/" + std::to_string(gWakeSteps) + "steps"; }
 bool Redo() {
+    FlushHeldStep();
     const bool ok = Handler() && eng::Call(Handler(), "Redo").Invoked();
     gPiecesStale = true;
     return ok;
@@ -1110,6 +1241,8 @@ bool SetMaterialOn(Obj actor, Obj material, int slot) {
         Obj noCategory = nullptr;
         if (p.SetArg(0, int32_t{slot}) && p.SetArg(1, uint8_t{1}) && p.SetArg(2, noCategory)) eng::Invoke(actor, p);
     }
+    if (gStepDepth > 0) gStepPainted = true;
+    else FlushHeldStep();
     eng::Params apply(eng::FunctionOn(handler, "Server_ApplyMaterial"));
     const bool applied = apply.Set("MaterialData", component.data(), component.size()) && eng::Invoke(handler, apply);
     // and the piece keeps it: its own material data (BP_BaseItem's "Map Editor Item Material", which it re-applies
@@ -1243,12 +1376,22 @@ std::string CurvePoints(int id) {
     const int n = eng::Call(curve, "GetNumberOfSplinePoints").ReturnAs<int32_t>();
     const bool closed = eng::Call(curve, "IsClosedLoop").ReturnBool();
     std::string out = "{\"closed\":" + std::string(closed ? "true" : "false") + ",\"points\":[";
+    // The curve isn't attached to the piece (its World space is its own local one, measured: a piece placed turned and
+    // away from the origin gave back its data's points unchanged), so its points are put in the world by the piece's
+    // transform.
+    const Vec3 origin = eng::Call(actor, "K2_GetActorLocation").ReturnAs<Vec3>();
+    const Quat facing = ToQuat(eng::Call(actor, "K2_GetActorRotation").ReturnAs<Rot>());
+    const Vec3 scale = eng::Call(actor, "GetActorScale3D").ReturnAs<Vec3>();
+    auto toWorld = [&](const Vec3& v, bool point) {
+        const Vec3 r = RotateVector(facing, {v.x * scale.x, v.y * scale.y, v.z * scale.z});
+        return point ? Vec3{origin.x + r.x, origin.y + r.y, origin.z + r.z} : r;
+    };
     for (int32_t i = 0; i < n && i < 1000; ++i) {
-        const uint8_t world = 1;                                    // ESplineCoordinateSpace::World
-        const Vec3 at = eng::Call(curve, "GetLocationAtSplinePoint", i, world).ReturnAs<Vec3>();
-        const Rot turn = eng::Call(curve, "GetRotationAtSplinePoint", i, world).ReturnAs<Rot>();
-        const Vec3 arrive = eng::Call(curve, "GetArriveTangentAtSplinePoint", i, world).ReturnAs<Vec3>();
-        const Vec3 leave = eng::Call(curve, "GetLeaveTangentAtSplinePoint", i, world).ReturnAs<Vec3>();
+        const uint8_t local = 0;                                    // ESplineCoordinateSpace::Local
+        const Vec3 at = toWorld(eng::Call(curve, "GetLocationAtSplinePoint", i, local).ReturnAs<Vec3>(), true);
+        const Rot turn = ToRot(Multiply(facing, ToQuat(eng::Call(curve, "GetRotationAtSplinePoint", i, local).ReturnAs<Rot>())));
+        const Vec3 arrive = toWorld(eng::Call(curve, "GetArriveTangentAtSplinePoint", i, local).ReturnAs<Vec3>(), false);
+        const Vec3 leave = toWorld(eng::Call(curve, "GetLeaveTangentAtSplinePoint", i, local).ReturnAs<Vec3>(), false);
         out += std::string(i ? "," : "") + "{\"location\":" + JsonVec(at) + ",\"rotation\":" + JsonRot(turn) +
                ",\"arrive\":" + JsonVec(arrive) + ",\"leave\":" + JsonVec(leave) + "}";
     }
@@ -1637,6 +1780,7 @@ bool ValidGroupName(const std::string& name) {
     return true;
 }
 bool NameSelectionGroup(const std::string& name) {
+    if (gStepDepth == 0) FlushHeldStep();   // (a painted step still held: closed before this writes the history)
     if (RefusedForJoiner("naming a group from a plugin")) return false;
     Obj handler = Handler();
     if (!Editing() || !ValidGroupName(name)) return false;
@@ -1663,6 +1807,7 @@ bool NameSelectionGroup(const std::string& name) {
 }
 // Groups the selected pieces (the editor's Group button) and names the new group.
 bool GroupSelection(const std::string& name) {
+    if (gStepDepth == 0) FlushHeldStep();   // (a painted step still held: closed before this writes the history)
     if (RefusedForJoiner("grouping from a plugin")) return false;
     Obj handler = Handler();
     if (!Editing() || Selection().empty() || (!name.empty() && !ValidGroupName(name))) return false;
@@ -1839,7 +1984,7 @@ std::vector<int> SpawnPieces(const std::vector<Spawn>& pieces, bool drop, const 
     auto ofClasses = [&]() {
         std::set<int32_t> ids;
         eng::ForEachObject([&](Obj o) {
-            if (classes.count(eng::ClassOf(o)) && !eng::IsDefaultObject(o)) ids.insert(IdOf(o));
+            if (classes.count(eng::ClassOf(o)) && !eng::IsDefaultObject(o)) ids.insert(eng::MakeWeak(o).index);   // (object indices)
             return true;
         });
         return ids;
@@ -1877,6 +2022,7 @@ std::vector<int> SpawnPieces(const std::vector<Spawn>& pieces, bool drop, const 
     const double started = game::Seconds();
     const int objectsBefore = eng::NumObjects();
     BeginSpawnBatch();
+    if (gStepDepth == 0) FlushHeldStep();
     eng::Params begin(eng::FunctionOn(handler, "BeginHistory"));
     // (inside a plugin undo step: part of that step, no step of its own)
     const bool opened = gStepDepth == 0 && text && begin.Set("Description", text, textSize) && eng::Invoke(handler, begin);
@@ -2074,6 +2220,7 @@ void Select(const std::vector<int>& ids) {
 }
 
 bool MoveSelection(const Vec3& by) {
+    if (gStepDepth == 0) FlushHeldStep();   // (a painted step still held: closed before this writes the history)
     Obj handler = Handler();
     if (!handler || Selection().empty()) return false;
     // the selection and its pivot (the gizmo) moved together in one call, as typing a location in the Details panel
@@ -2089,11 +2236,22 @@ bool MoveSelection(const Vec3& by) {
     std::memcpy(&pivot, moved.bytes + at, sizeof pivot);
     pivot = {pivot.x + by.x, pivot.y + by.y, pivot.z + by.z};
     std::memcpy(moved.bytes + at, &pivot, sizeof pivot);
+    // Since the game's 0.4.3 update SetSelectionAtTransform records nothing in the undo history by itself, even
+    // inside an open step (measured: no transaction; the next Ctrl+Z took back the step before it). The editor records
+    // a change to the selection as a property edit (Begin/CommitPropertyEditForSelection), as for a single piece
+    // (MoveRecorded), so the move is made inside one: one step of the history.
+    static eng::Params text = eng::MakeText("Move selection");
+    size_t textSize = 0;
+    const uint8_t* description = text.Return(&textSize);
+    eng::Params begin(eng::FunctionOn(handler, "BeginPropertyEditForSelection"));
+    const bool began = description && begin.Set("Description", description, textSize) && eng::Invoke(handler, begin);
     HoldRefreshes(true);
     eng::Params set(eng::FunctionOn(handler, "SetSelectionAtTransform"));
     const bool ok = set.Set("Transform", moved.bytes, sizeof moved.bytes) && set.Set("bMoveSelectionToCenter", uint8_t{0}) &&
                     eng::Invoke(handler, set);
     HoldRefreshes(false);
+    if (began) eng::Call(handler, "CommitPropertyEditForSelection");
+    gPiecesStale = true;
     return ok;
 }
 
@@ -2105,6 +2263,7 @@ void HoldRefreshes(bool on) {
 }
 
 std::vector<int> DuplicateSelection() {
+    if (gStepDepth == 0) FlushHeldStep();   // (a painted step still held: closed before this writes the history)
     if (RefusedForJoiner("duplicating from a plugin")) return {};
     std::vector<int> copies;
     if (!Handler() || Selection().empty()) return copies;
@@ -2492,6 +2651,7 @@ void FinishSkippedCall(uint8_t* frame) {
 }
 void UndoHooked(Obj context, uint8_t* frame, void* result) {
     ++gHistoryMoves;
+    FlushHeldStep();
     if (gHistoryRedirect && gHistoryRedirect(false)) return FinishSkippedCall(frame);
     const PieceSnapshot before = gAfterHistoryStep && gNetworked && !gJoiner ? SnapshotPieces() : PieceSnapshot{};
     gUndoOriginal(context, frame, result);
@@ -2499,6 +2659,7 @@ void UndoHooked(Obj context, uint8_t* frame, void* result) {
 }
 void RedoHooked(Obj context, uint8_t* frame, void* result) {
     ++gHistoryMoves;
+    FlushHeldStep();
     if (gHistoryRedirect && gHistoryRedirect(true)) return FinishSkippedCall(frame);
     const PieceSnapshot before = gAfterHistoryStep && gNetworked && !gJoiner ? SnapshotPieces() : PieceSnapshot{};
     gRedoOriginal(context, frame, result);
