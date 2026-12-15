@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <set>
@@ -83,13 +84,20 @@ bool Write(const Setting& s, const std::string& text) {
         *static_cast<bool*>(s.address) = text == "true";
         return true;
     }
+    // The whole text must be one finite number: "12abc", "nan" and "inf" are not values.
     char* end = nullptr;
     double v = std::strtod(text.c_str(), &end);
-    if (end == text.c_str()) return false;
+    if (text.empty() || end != text.c_str() + text.size() || !std::isfinite(v)) return false;
     if (s.hasRange) v = std::clamp(v, s.min, s.max);
+    // A number that doesn't fit the variable (outside the int range, a negative for a uint, beyond a float) is
+    // refused rather than cast into some other value.
+    const double rounded = std::round(v);
+    if (s.kind == Kind::Int && (rounded < -2147483648.0 || rounded > 2147483647.0)) return false;
+    if (s.kind == Kind::UInt && (rounded < 0.0 || rounded > 4294967295.0)) return false;
+    if (s.kind == Kind::Float && std::fabs(v) > 3.402823466e38) return false;
     switch (s.kind) {
-        case Kind::Int: *static_cast<int32_t*>(s.address) = static_cast<int32_t>(v < 0 ? v - 0.5 : v + 0.5); break;
-        case Kind::UInt: *static_cast<uint32_t*>(s.address) = static_cast<uint32_t>(std::max(0.0, v) + 0.5); break;
+        case Kind::Int: *static_cast<int32_t*>(s.address) = static_cast<int32_t>(rounded); break;
+        case Kind::UInt: *static_cast<uint32_t*>(s.address) = static_cast<uint32_t>(rounded); break;
         case Kind::Float: *static_cast<float*>(s.address) = static_cast<float>(v); break;
         case Kind::Double: *static_cast<double*>(s.address) = v; break;
         default: break;

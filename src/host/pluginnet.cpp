@@ -167,7 +167,7 @@ int Start(int owner, const std::string& pluginId, const std::vector<std::string>
     const ULONGLONG now = GetTickCount64();
     while (!starts.empty() && now - starts.front() > 60000) starts.pop_front();
     if (static_cast<int>(starts.size()) >= kMaxPerMinute) {
-        gLastRefusal = "30 requests a minute at most";
+        gLastRefusal = std::to_string(kMaxPerMinute) + " requests a minute at most";
         hostlog::Write("warn", pluginId, "Net: refused: " + gLastRefusal);
         return 0;
     }

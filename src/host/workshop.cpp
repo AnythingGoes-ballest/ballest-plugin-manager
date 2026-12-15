@@ -193,6 +193,11 @@ int Find(const std::string& text, const std::string& sort, int page, int days, c
         *error = "unknown sort \"" + sort + "\"";
         return -1;
     }
+    // Steam's relevance order ranks maps by how well they match the text, so without text there is nothing to rank.
+    if (sort == "relevance" && text.empty()) {
+        *error = "\"relevance\" needs text to search for";
+        return -1;
+    }
     if (!steam::Available()) {
         *error = "Steam isn't available";
         return -1;
