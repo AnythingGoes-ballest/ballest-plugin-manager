@@ -1791,8 +1791,10 @@ if (Race::IsComplete())
 @@ Editor
 The track editor. Pieces are identified by `int` ids. An id stops working once its piece is deleted: the functions
 taking it return false or skip it. Positions are in game units (`x`, `y`, `z`, with `z` up), rotations in degrees.
-`Select`, `DuplicateSelection` and `RotatePieces` do their work through the game's editor. The game's time for
-that doesn't count against the plugin's time budget (up to 5 seconds a frame).
+`Select` and `DuplicateSelection` do their work through the game's editor. `SetLocation`, `SetRotation` and
+`RotatePieces` move pieces directly (not in the editor's undo history), except inside `Editor::BeginUndoStep` and while
+editing together, where they move them through the editor (recorded). The game's time for this work doesn't count
+against the plugin's time budget (up to 5 seconds a frame).
 
 == Editor::IsOpen
 Whether the track editor is running.
@@ -1923,7 +1925,9 @@ piece's class path (as map files and the catalogue write it, "/Game/.../BP_Track
 `transforms` holds nine numbers for each, one piece after another: location x, y, z, rotation pitch, yaw, roll
 (degrees) and scale x, y, z. With `drop`, the pieces fall the last few metres into place one after another (moved
 directly: the history and the saved map only see where they land). Returns the new pieces' ids; none if a class
-can't be loaded. The paste leaves the new pieces selected. Requires host 0.31.0.
+can't be loaded. The ids come in the order of `classes`. The new pieces are not left selected (the selection is
+emptied: the editor's Details panel for many new pieces is slow to build). The player's own Ctrl+C copy is kept.
+Requires host 0.31.0.
 --
 array<string> classes = {"/Game/LevelEditor/PackageAssets/MultiplayerLevelEditor/ExampleObjects/BallestPieces/BP_Track_Short1.BP_Track_Short1_C"};
 array<double> transforms = {0, 0, 1000,  0, 90, 0,  1, 0.6, 1};
@@ -1949,8 +1953,9 @@ The editor's own redo, as Ctrl+Y. Requires host 0.31.0.
 Editor::Redo();
 
 == Editor::HistoryMoves
-How many undo and redo steps the editor has run, however they were started (its Ctrl+Z / Ctrl+Y, a plugin's
-`Editor::Undo`), counted from 0. Compare before and after to know whether the editor took a step. Requires host 0.31.0.
+How many times the editor's undo or redo has been called, however it was started (its Ctrl+Z / Ctrl+Y, a plugin's
+`Editor::Undo`), counted from 0. Every call counts, even one with nothing to undo or redo, so a change tells that the
+editor was asked to step, not that its history moved. Requires host 0.31.0.
 --
 int before = Editor::HistoryMoves();
 // ... later
@@ -1975,7 +1980,8 @@ Places pieces the way the editor's palette does, all in one step of the editor's
 `Editor::BeginUndoStep`, part of that step): one piece class path each (a piece of the editor's palette, a subclass of
 BP_BaseItem_C), and for each nine numbers in `transforms` (x, y, z, pitch, yaw, roll, scale x, y, z). `materials`,
 when given, has a material path per piece from the editor's library (`Editor::PaletteMaterials`; "" keeps the
-piece's own). With a `group` name (1 to 64 letters A-Z and digits 0-9, as the editor allows), the new pieces become
+piece's own); while hosting Create Together the materials are left out (the pieces keep their own), as `SetMaterial`
+isn't offered then. With a `group` name (1 to 64 letters A-Z and digits 0-9, as the editor allows), the new pieces become
 one of the editor's groups with that name; the player's selection is kept. Returns the new pieces' ids, which work at once (with `SetMaterial`, `Select`,
 moves), -1 for one that wasn't placed: a class that isn't a piece, a material that isn't the library's, a transform
 that isn't finite. 500 pieces a call at most. Not while editing together as a joiner, nor in a test run. Requires
@@ -1990,7 +1996,8 @@ array<int>@ made = Editor::PlacePieces(classes, transforms, materials);
 Sets one material slot of a piece (slot 0 by default) the way the Details panel does, recorded in the editor's undo
 history. Only a material of the editor's library, by its path as `Editor::PaletteMaterials` gives it: what a player can
 apply by hand. False if the piece isn't found or the material isn't the library's, while editing together, and in a
-test run. Requires host 0.39.0.
+test run. If the editor doesn't take the material (the piece's mesh still shows the old one), it is set on the mesh
+directly: shown and saved with the map, but not in the undo history (the host log says when). Requires host 0.39.0.
 --
 Editor::SetMaterial(piece, "/Game/Art/Materials/Environment/Materials/Instances_2/MI_Env_Blue_Smooth.MI_Env_Blue_Smooth");
 
@@ -2080,7 +2087,8 @@ A game texture as a grey picture file, for showing it tinted in any colour (a UI
 colour, so a texture with colours of its own, such as a normal map, can't be tinted true). Ordinary textures become
 their brightness; with `bumps`, a normal map becomes how far the surface tilts (grooves dark, flat light). The file
 is saved once in the host's cache folder; returns its path, or "" if it couldn't be made or the path isn't a texture.
-Each new picture waits for the graphics card, so a session makes 128 at most. Requires host 0.39.0.
+Each new picture waits for the graphics card, so a session makes 128 at most (a path that failed isn't counted, and
+is tried again when asked again). Requires host 0.39.0.
 --
 string grey = Editor::GreyTexture("/Game/Art/Materials/Textures/T_Tiles_N.T_Tiles_N", true);
 if (grey != "")
@@ -2095,7 +2103,8 @@ Ends the step `Editor::BeginUndoStep` started (only your plugin's own step). Req
 Editor::EndUndoStep();
 
 == Editor::DuplicateSelection
-Copies the selected pieces in place and returns the copies, which are left selected.
+Copies the selected pieces in place, as one paste through the editor, and returns the copies, which are left
+selected. The player's own Ctrl+C copy is kept (host 0.40.0 and newer). Nothing while editing together as a joiner.
 --
 array<int>@ copies = Editor::DuplicateSelection();
 if (copies.length() == 0)
@@ -2103,7 +2112,8 @@ if (copies.length() == 0)
 
 == Editor::RotatePieces
 Turns pieces about a point by the given degrees around the world X, Y and Z axes (X first, then Y, then Z). Both
-their positions and their rotations turn.
+their positions and their rotations turn. As `SetLocation`: moved directly (not undoable) unless inside
+`Editor::BeginUndoStep` or while editing together.
 --
 // Turn the selection 90 degrees around the vertical axis through its centre
 array<int>@ ids = Editor::Selection();
@@ -2198,7 +2208,8 @@ position, enough to find a piece again when the map is opened later (ids only la
 string kind = Editor::PieceClass(id);
 
 == Editor::MapName
-The name of the map open in the editor, as its header shows it; "" for a new map before it is saved.
+The name of the map open in the editor, as its header shows it; "" for a new map before it is saved, and outside the
+editor.
 --
 string key = "groups:" + Editor::MapName();
 
@@ -2255,7 +2266,8 @@ Stops drawing every piece of the map that uses this material (a material path su
 many pieces that is. Only the drawing stops: the pieces keep their collision, so the ball still rolls on them, and
 they can still be clicked in the editor. Works in the editor, during its test run (the run plays on the same
 pieces) and in a race of one of the player's own never-published maps (`Tracks::OpenLocal`), where its pieces are the
-race level's own; in a race of any other map (a live workshop map) it hides nothing and returns 0. One call goes through every piece natively (about 40,000 pieces in one go is fine). Pieces that appear later
+race level's own; in a race of any other map (a live workshop map) it hides nothing and returns 0. One call goes through every piece natively (about 40,000 pieces in one go is fine); in the editor, pieces the
+game keeps dormant are made pieces first, as for every editor function. Pieces that appear later
 (another map opened, a paste, new pieces) are drawn until you call it again; calling it again for pieces already
 hidden costs little and counts them again. Everything a plugin hid is drawn again when it stops. Requires host 0.26.0.
 --
@@ -3802,7 +3814,8 @@ int pieces = Json::Count(text, "items");
 
 == Prefabs::Write
 Writes a prefab file from text, such as one downloaded: only a BallestPrefab version 1 file with 2 to 4096 pieces, up to
-4 MB, under a valid name; a file of that name is replaced. Answers `""` when written, else why not. Requires host 0.33.0.
+4 MB, under a valid name; a file of that name is replaced. Answers `""` when written, else why not (a Create
+Together joiner is refused). Requires host 0.33.0.
 --
 string failed = Prefabs::Write("bench", text);
 if (failed != "")
@@ -3826,7 +3839,8 @@ string reply;
 array<int>@ made = Prefabs::Spawn("bench", reply);
 
 == Prefabs::Delete
-Deletes a prefab's file, as the game's `deleteprefab` does. True when it is gone; `reply` is what the game said.
+Deletes a prefab's file, as the game's `deleteprefab` does. True when the file is gone from the folder; `reply` is
+what the game said.
 Requires host 0.33.0.
 --
 string reply;
@@ -4180,7 +4194,8 @@ if (Together::IsHosting())
 
 == Together::HostNextEditor Together::HostNextArmed
 Armed, the next time the game opens its editor (its own "+new", a saved map, or `NewMap` / `OpenMap`), the editor
-opens as a listen server. It disarms itself once used. `HostNextArmed` tells whether it is still armed.
+opens as a listen server. It disarms itself at the next level change, whatever it is (the editor, a track, the
+menu): arm it just before opening the editor. `HostNextArmed` tells whether it is still armed.
 --
 Together::HostNextEditor(true);
 Together::OpenMap(file);
@@ -4223,7 +4238,11 @@ array<string>@ names = Together::LobbyMembers();
 
 == Together::FindLobbies Together::Searching Together::FoundCount Together::FoundId Together::FoundData Together::FoundPlayers Together::FoundMaxPlayers Together::FoundIsFriend
 Lobbies to join: with no code, every public lobby and the player's friends' lobbies; with a code, the one whose
-"code" data is that. Results arrive a moment later (`Searching` false again); `FoundCount` takes them, then each by
+"ch" data is that. The host sets none of a lobby's data itself: the lobby's owner sets it with `SetLobbyData`. A lobby
+is found only with "ct" = "1" and, on Steam, "addr" = its owner's `OwnAddress` ("steam.<owner id>"); a code search
+also needs "ch" = the code given (a lookup key made from the session code, never the code). Lists leave out lobbies
+whose "vis" is "code" or "invite", except friends'. In a test copy only "ct" (any value) and, for a code, "ch" are
+checked. Results arrive a moment later (`Searching` false again); `FoundCount` takes them, then each by
 number: its id (for `JoinLobby`), data, players and size, and whether it's a friend's.
 --
 Together::FindLobbies();
@@ -4264,8 +4283,9 @@ if (Together::CodeAccepted())
     Together::Join(Together::LobbyData("addr"));
 
 == Together::TakeNotice
-What the host refused or ended for the player since the last call ("only the host can save this map", "the host left:
-the session is over", "groups are off while editing together"...), once; "" if nothing.
+The latest thing the host refused or ended for the player since the last call ("only the host can save this map",
+"the host left: the session is over", "groups are off while editing together"...), once; "" if nothing. Only the
+latest is kept: an earlier one not taken yet is replaced.
 --
 string notice = Together::TakeNotice();
 if (notice != "")

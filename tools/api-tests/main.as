@@ -178,6 +178,25 @@ string Is(bool ok, const string &in why)
 // A mesh curve placed at (x, y, z), turned by pitch and yaw: Editor::CurvePoints has its data's points (CurveData, along
 // the piece's own x) in the world: its first point at the piece, the others along the piece's forward, the rotation and
 // the tangents turned with it.
+// A tube's Entrance and Exit are in the world: within `within` units of where the tube was placed (one piece is far
+// smaller than the 11000 units the test pieces are lifted, so points left in the piece's own space would fail).
+string EndsNear(const string &in sockets, double x, double y, double z, double within)
+{
+    int ends = 0;
+    for (int i = 0; i < Json::Count(sockets, ""); i++)
+    {
+        string name = Json::String(sockets, "" + i + ".name", "");
+        if (name != "Entrance" && name != "Exit")
+            continue;
+        double dx = Json::Number(sockets, "" + i + ".location.0", 0) - x, dy = Json::Number(sockets, "" + i + ".location.1", 0) - y,
+               dz = Json::Number(sockets, "" + i + ".location.2", 0) - z;
+        double d = Math::sqrt(dx * dx + dy * dy + dz * dz);
+        if (d > within)
+            return "Editor::Sockets: the tube's " + name + " is " + d + " units from the tube, want at most " + within;
+        ends++;
+    }
+    return ends >= 2 ? PASS : "Editor::Sockets: " + ends + " tube ends read";
+}
 string CurveInWorld(const string &in data, const string &in points, double x, double y, double z, double pitch, double yaw)
 {
     int n = Json::Count(points, "points");
@@ -578,6 +597,8 @@ void RegisterCore()
             bool armed = Together::HostNextArmed();
             Together::HostNextEditor(false);
             Together::Leave();                  // nothing to leave: stays here
+            Together::TakeNotice();             // whatever was there, taken: a second call has nothing (taken once)
+            bool noticeTakenOnce = Together::TakeNotice() == "";
             array<string> c = {Is(backend == "test" || backend == "steam" || backend == "none", "Together::Backend " + backend),
                                Is(Together::NetMode() == "standalone", "Together::NetMode " + Together::NetMode()),
                                Is(!Together::IsHosting() && !Together::IsJoined(), "Together::IsHosting / IsJoined outside a session"),
@@ -590,7 +611,7 @@ void RegisterCore()
                                Is(!Together::InviteDialog(), "Together::InviteDialog without a lobby"),
                                Is(Together::TakeInvite() == "", "Together::TakeInvite without an invite"),
                                Is(Together::OwnName() != "", "Together::OwnName empty"),
-                               Is(Together::TakeNotice() == "" || true, "Together::TakeNotice"),
+                               Is(noticeTakenOnce, "Together::TakeNotice: a notice given twice"),
                                Is(!Together::CodeAccepted(), "Together::CodeAccepted outside a lobby"),
                                Is(!Host::SetClipboard("") && !Host::SetClipboard("a\nb"),"Host::SetClipboard refuses empty and multi-line text"),
                                Is(Together::NewSessionCode().length() == 8 && Together::NewSessionCode() != Together::NewSessionCode(), "Together::NewSessionCode")};
@@ -2423,6 +2444,12 @@ void RegisterTrack()
             float sx, sy;
             if (!Camera::Project(x, y, z, sx, sy))
                 return "Camera::Project of the ball in front of the camera false";
+            // the camera looks along +X from 800 units behind the ball: a point 5000 units behind the ball is behind it
+            if (Camera::Project(x - 5000, y, z + 300, sx, sy))
+            {
+                Camera::Release();
+                return "Camera::Project of a point behind the camera true: " + sx + "," + sy;
+            }
             Camera::Release();
             if (Camera::IsTaken())
                 return "Camera::IsTaken true after Camera::Release";
@@ -3281,16 +3308,28 @@ void RegisterEditor()
         array<int>@ copies = Editor::DuplicateSelection();
         if (copies.length() != 1)
             return "Editor::DuplicateSelection made " + copies.length();
+        array<int>@ selected = Editor::Selection();
+        bool copySelected = selected.length() == 1 && selected[0] == copies[0];
         double x, y, z, p, w, r;
         Editor::GetLocation(copies[0], x, y, z);
         Editor::GetRotation(copies[0], p, w, r);
-        Editor::RotatePieces(copies, x, y, z, 0, 0, 90);
-        double p2, w2, r2;
+        // about a point 100 units along +X from the piece: a yaw of +90 takes the piece from 100 units on -X of it to
+        // 100 units on -Y of it (FQuat about +Z, as FRotator yaw)
+        Editor::RotatePieces(copies, x + 100, y, z, 0, 0, 90);
+        double p2, w2, r2, x2, y2, z2;
         Editor::GetRotation(copies[0], p2, w2, r2);
+        Editor::GetLocation(copies[0], x2, y2, z2);
         Editor::SetLocation(copies[0], x, y, z + 5000);            // out of the way (the map is never saved)
         array<int> none;
         Editor::Select(none);
-        return Near(Math::abs(Math::sin((w2 - w - 90) * 3.14159265 / 180)), 0, "Editor::RotatePieces: yaw after 90 about z", 0.001);
+        bool movedWithNothing = Editor::MoveSelection(100, 0, 0);
+        array<string> c = {Is(copySelected, "Editor::DuplicateSelection: the copy isn't the selection (" + selected.length() + " selected)"),
+                           Near(Math::cos((w2 - w - 90) * 3.14159265 / 180), 1, "Editor::RotatePieces: yaw after 90 about z", 0.0001),
+                           Near(x2, x + 100, "Editor::RotatePieces about an offset point: x", 0.5),
+                           Near(y2, y - 100, "Editor::RotatePieces about an offset point: y", 0.5),
+                           Near(z2, z, "Editor::RotatePieces about an offset point: z", 0.5),
+                           Is(!movedWithNothing, "Editor::MoveSelection true with nothing selected")};
+        return All(c);
     });
     Add("editor", "Editor piece scale", "Editor::GetScale", function() {
         double sx = 0, sy = 0, sz = 0, mx, my, mz;
@@ -3589,6 +3628,7 @@ void RegisterEditor()
                            Is(points.findFirst("\"points\":[{") >= 0 && points.findFirst("\"leave\"") > 0, "Editor::CurvePoints of a mesh curve: '" + points + "'"),
                            CurveInWorld(data, points, x + 2000, y + 300, z + 11000, 20, 90),
                            Is(tubeSockets.findFirst("\"Entrance\"") >= 0 && tubeSockets.findFirst("\"Exit\"") >= 0, "Editor::Sockets of a tube has no Entrance and Exit: '" + tubeSockets + "'"),
+                           EndsNear(tubeSockets, x + 4000, y, z + 11000, 3000),
                            Is(cubeSockets.findFirst("[") == 0, "Editor::Sockets of a cube isn't a list: '" + cubeSockets + "'"),
                            Is(Editor::Sockets(-5) == "" && Editor::CurveData(-5) == "" && Editor::ItemName(-5) == "", "Editor:: item reads of a non-piece not empty"),
                            Is(name.length() < 200, "Editor::ItemName: '" + name + "'")};

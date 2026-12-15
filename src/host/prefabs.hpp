@@ -19,6 +19,8 @@ bool ValidName(const std::string& name);
 std::vector<std::string> List();
 // A prefab file's text, or "" if there is none (or it is over kMaxBytes).
 std::string Read(const std::string& name);
+// Whether a file for the prefab is in the folder (whatever its size or contents).
+bool Exists(const std::string& name);
 constexpr size_t kMaxBytes = 4 * 1024 * 1024;
 // Writes a prefab file from text (a downloaded prefab): only a BallestPrefab version 1 file with an "items" array of
 // 2 to 4096 pieces, at most kMaxBytes, under a valid name. Replaces a file of that name. "" when written, else why not.

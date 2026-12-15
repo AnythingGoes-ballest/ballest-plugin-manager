@@ -1623,7 +1623,7 @@ std::vector<std::string> PaletteMaterials() {
 // host's data folder (cache\grey_<texture>.bmp). Its path, or "" if it couldn't be made. A UI picture can only be
 // multiplied by a colour, so a texture with colour of its own (a normal map's red and green) can't be tinted true:
 // this grey version can, keeping its pattern. Each new one waits for the GPU (ReadRenderTarget), so a session makes
-// kMaxGreyTextures at most; asking again for one already made costs nothing.
+// kMaxGreyTextures at most (failures aren't counted); asking again for one already made costs nothing.
 constexpr int kMaxGreyTextures = 128;
 std::string GreyTexture(const std::string& texturePath, bool bumps) {
     static std::map<std::string, std::string> made;
@@ -1635,7 +1635,8 @@ std::string GreyTexture(const std::string& texturePath, bool bumps) {
         if (told++ < 1) hostlog::Warn("editor: GreyTexture: " + std::to_string(kMaxGreyTextures) + " made this session; no more");
         return "";
     }
-    made[key] = "";
+    // Only pictures made are kept (and counted): a path that failed (not loaded yet, not a texture, no world) is tried
+    // again when asked again.
     Obj texture = cosmetics::LoadAsset(eng::Widen(texturePath));
     Obj world = game::PlayerController();
     Obj lib = eng::FindCdo("KismetRenderingLibrary");
@@ -1932,6 +1933,27 @@ bool RefusedForJoiner(const char* what) {
     return true;
 }
 
+// The handler's CopiedActors (what the editor's Ctrl+C copied and its Paste pastes), checked against the measured
+// layout: FSKGMLECopiedActors, its list at 0 and CopiedTransform at 0x10 (read from reflection). The game's 0.4.3
+// update made the property 0xa0 bytes (0x80 before; the named fields are where they were, measured). Null (and
+// logged) when it isn't as measured.
+uint8_t* CopiedSlot(Obj handler, int* size) {
+    static eng::Prop copiedProp;
+    if (handler && !copiedProp) copiedProp = eng::FindProp(eng::ClassOf(handler), "CopiedActors");
+    static int listAt = -2, transformAt = -2;
+    if (listAt == -2 && copiedProp) {
+        Obj copied = eng::StructOf(copiedProp);
+        listAt = copied ? eng::NestedOffset(copied, {"CopiedActors"}) : -1;
+        transformAt = copied ? eng::NestedOffset(copied, {"CopiedTransform"}) : -1;
+    }
+    if (!handler || !copiedProp || copiedProp.size < 0x80 || copiedProp.size > 0x400 || listAt != 0 || transformAt != 0x10) {
+        hostlog::Warn("editor: the handler's CopiedActors is not as measured");
+        return nullptr;
+    }
+    *size = copiedProp.size;
+    return reinterpret_cast<uint8_t*>(handler) + copiedProp.offset;
+}
+
 std::vector<int> SpawnPieces(const std::vector<Spawn>& pieces, bool drop, const std::vector<int>& remove) {
     if (gNetworked) drop = false;       // the drop moves pieces directly: on this machine only, while editing together
     // a joiner's paste goes to the host and comes back later: the pieces it makes can't be given their transforms here
@@ -1993,25 +2015,12 @@ std::vector<int> SpawnPieces(const std::vector<Spawn>& pieces, bool drop, const 
     // The editor's own Paste (which records the step in its undo history, then spawns through
     // Server_SpawnActorPaste) pastes the handler's CopiedActors: this list goes there for the one call, and what was
     // there (the player's own copy, in the engine's memory) is put back straight after, so the editor never keeps it.
-    static eng::Prop copiedProp;
-    if (!copiedProp) copiedProp = eng::FindProp(eng::ClassOf(handler), "CopiedActors");
-    // FSKGMLECopiedActors: its list at 0 and CopiedTransform at 0x10 (read from reflection). The game's 0.4.3 update
-    // made the property 0xa0 bytes (0x80 before; the named fields are where they were, measured): the rest, the
-    // game's own, is left empty for the paste and the player's copy put back whole after it.
-    static int listAt = -2, transformAt = -2;
-    if (listAt == -2) {
-        Obj copied = copiedProp ? eng::StructOf(copiedProp) : nullptr;
-        listAt = copied ? eng::NestedOffset(copied, {"CopiedActors"}) : -1;
-        transformAt = copied ? eng::NestedOffset(copied, {"CopiedTransform"}) : -1;
-    }
-    if (!copiedProp || copiedProp.size < static_cast<int>(sizeof copiedActors) || copiedProp.size > 0x400 || listAt != 0 ||
-        transformAt != 0x10) {
-        hostlog::Warn("editor: the handler's CopiedActors is not as measured");
-        return made;
-    }
-    uint8_t* slot = reinterpret_cast<uint8_t*>(handler) + copiedProp.offset;
-    std::vector<uint8_t> saved(slot, slot + copiedProp.size);
-    std::vector<uint8_t> ours(static_cast<size_t>(copiedProp.size), 0);
+    // The rest of the property past the named fields, the game's own, is left empty for the paste.
+    int copiedSize = 0;
+    uint8_t* slot = CopiedSlot(handler, &copiedSize);
+    if (!slot || copiedSize < static_cast<int>(sizeof copiedActors)) return made;
+    std::vector<uint8_t> saved(slot, slot + copiedSize);
+    std::vector<uint8_t> ours(static_cast<size_t>(copiedSize), 0);
     std::memcpy(ours.data(), &copiedActors, sizeof copiedActors);
     std::memcpy(slot, ours.data(), ours.size());
     const eng::FString none{L"", 1, 1};
@@ -2070,6 +2079,7 @@ std::vector<int> SpawnPieces(const std::vector<Spawn>& pieces, bool drop, const 
     };
     static_assert(sizeof(ItemTransform) == 0x70, "FSKGMLEItemTransform is 0x70 bytes");
     std::vector<ItemTransform> items;
+    std::vector<size_t> itemPiece;                                  // for each item, the piece of `pieces` it is
     std::vector<bool> used(pieces.size(), false);
     for (Obj a : fresh) {
         // the piece it is: the same class, nearest where it was meant to go
@@ -2090,6 +2100,7 @@ std::vector<int> SpawnPieces(const std::vector<Spawn>& pieces, bool drop, const 
         item.actor = a;
         item.transform = MakeTransform(pieces[best].location, pieces[best].rotation, pieces[best].scale);
         items.push_back(item);
+        itemPiece.push_back(best);
     }
     if (items.size() < pieces.size()) {
         std::string seen;
@@ -2132,8 +2143,18 @@ std::vector<int> SpawnPieces(const std::vector<Spawn>& pieces, bool drop, const 
             gFresh.erase(id);
             gJustPlaced.push_back({eng::MakeWeak(item.actor), GetTickCount64()});
         }
-    // the paste order is the list's: each new actor appears and starts to fall a little after the one before, in a
-    // wave along the line
+    // The ids in the order the pieces were asked for (the handler lists new actors in its own order): each matched
+    // piece by the place it was given, any not matched after them.
+    {
+        std::map<int, size_t> order;
+        for (size_t k = 0; k < items.size(); ++k) order[IdOf(items[k].actor)] = itemPiece[k];
+        std::stable_sort(made.begin(), made.end(), [&](int x, int y) {
+            const auto ox = order.find(x), oy = order.find(y);
+            return (ox == order.end() ? pieces.size() : ox->second) < (oy == order.end() ? pieces.size() : oy->second);
+        });
+    }
+    // in the order asked for: each new actor appears and starts to fall a little after the one before, in a wave along
+    // the line
     if (drop) {
         const double stagger = made.size() > 1 ? std::min(kDropStagger, kDropWave / static_cast<double>(made.size() - 1)) : 0;
         for (size_t k = 0; k < made.size(); ++k)
@@ -2267,11 +2288,23 @@ std::vector<int> DuplicateSelection() {
     if (RefusedForJoiner("duplicating from a plugin")) return {};
     std::vector<int> copies;
     if (!Handler() || Selection().empty()) return copies;
+    Obj handler = Handler();
+    int copiedSize = 0;
+    uint8_t* slot = CopiedSlot(handler, &copiedSize);
+    if (!slot) return copies;
     std::set<int32_t> before;
     for (Obj a : AllActors()) before.insert(IdOf(a));
-    eng::Call(Handler(), "CopySelection");
+    // The editor copies into the same place as the player's Ctrl+C (the handler's CopiedActors), so the player's copy
+    // is set aside first and put back after the paste, as SpawnPieces does: the slot is emptied (an empty list, which
+    // the editor's copy fills with a list of its own), and the player's list, never touched by the game meanwhile, is
+    // put back over it. The engine has no free a plugin host can call, so the editor's own short list of the copied
+    // pieces is left behind in its memory (0x90 bytes a piece).
+    std::vector<uint8_t> saved(slot, slot + copiedSize);
+    std::memset(slot, 0, static_cast<size_t>(copiedSize));
+    eng::Call(handler, "CopySelection");
     const eng::FString none{L"", 1, 1};
-    eng::Call(Handler(), "Paste", uint8_t{1}, uint8_t{1}, none);         // at the copied location, with properties
+    eng::Call(handler, "Paste", uint8_t{1}, uint8_t{1}, none);          // at the copied location, with properties
+    std::memcpy(slot, saved.data(), saved.size());
     gPiecesStale = true;
     for (Obj a : AllActors())                                           // the paste leaves the copies selected
         if (!before.count(IdOf(a))) copies.push_back(IdOf(a));
@@ -3375,6 +3408,10 @@ std::vector<Obj> PieceActors() {
     // editor closed before this map opened.
     if (!h) h = eng::Get(gLastHandler);
     if (h && level && eng::OuterOf(eng::OuterOf(h)) != level) h = nullptr;
+    // In the editor (not its test run) through AllActors, as every other editor function: since the game's 0.4.3
+    // update most pieces are dormant (no actor, so nothing here to hide) until materialized, which it does while a
+    // plugin's code runs. During a test run the handler's list is read as it is, the run's world left alone.
+    if (h && h == Handler() && Editing()) return AllActors();
     if (h) return eng::ReadObjArray(h, "AllActors");
     std::vector<Obj> out;
     if (!level || eng::ObjName(eng::OuterOf(level)) != "Map_TrackUGCPlayback") return out;
