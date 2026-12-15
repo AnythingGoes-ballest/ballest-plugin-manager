@@ -1643,14 +1643,16 @@ void RegisterCustomize()
 // --- tracks (menu): Tracks ------------------------------------------------------------------------------------------------------
 void RegisterTracks()
 {
-    Add("tracks", "Tracks official", "Tracks::Official,Tracks::Title,Tracks::Group,Tracks::Image", function() {
+    Add("tracks", "Tracks official", "Tracks::Official,Tracks::Title,Tracks::Group,Tracks::Image,Tracks::Open", function() {
         array<string>@ levels = Tracks::Official();
         if (levels.length() == 0)
             return "Tracks::Official: no official tracks";
         level = levels[0];
         array<string> c = {Is(Tracks::Title(level) != "", "Tracks::Title('" + level + "') empty"), Is(Tracks::Group(level) != "", "Tracks::Group empty"),
                            Is(Tracks::Image(level) == "" || Tracks::Image(level).findFirst("/Game/") == 0, "Tracks::Image '" + Tracks::Image(level) + "'"),
-                           Is(Tracks::Title("no-such-level") == "", "Tracks::Title of a missing level not empty")};
+                           Is(Tracks::Title("no-such-level") == "", "Tracks::Title of a missing level not empty"),
+                           // (only the refusal: the tests never open an official track)
+                           Is(!Tracks::Open("no-such-level"), "Tracks::Open of a missing level answered true")};
         return All(c);
     });
     Add("tracks", "Tracks search", "Tracks::Search,Tracks::SearchState,Tracks::ResultCount,Tracks::Total,Tracks::ResultTitle,Tracks::ResultId,Tracks::ResultImage", function() {
@@ -1979,7 +1981,9 @@ void RegisterTracks()
         if (state != "ready")
             return WAIT;
         array<string> c = {Is(Ghosts::Count() >= 5, "Ghosts::Count " + Ghosts::Count() + " for the top 5 (+ own)"), Is(Ghosts::Leaderboard() != "", "Ghosts::Leaderboard empty"),
-                           Is(Ghosts::Entries() > 5, "Ghosts::Entries " + Ghosts::Entries()), Is(Ghosts::WithoutReplay() >= 0, "Ghosts::WithoutReplay " + Ghosts::WithoutReplay())};
+                           Is(Ghosts::Entries() > 5, "Ghosts::Entries " + Ghosts::Entries()), Is(Ghosts::WithoutReplay() >= 0, "Ghosts::WithoutReplay " + Ghosts::WithoutReplay()),
+                           // the top 5 and the player's own: each loaded or without a replay, never both
+                           Is(Ghosts::Count() + Ghosts::WithoutReplay() <= 6, "Ghosts::Count " + Ghosts::Count() + " + WithoutReplay " + Ghosts::WithoutReplay() + " is more than the 6 entries asked for")};
         return All(c);
     }, 60);
     Add("track", "Ghosts load the track on screen", "Ghosts::Load,Ghosts::State,Ghosts::Count", function() {
@@ -2012,6 +2016,13 @@ void RegisterTracks()
                            Is(Ghosts::SampleCount(0) > 10, "Ghosts::SampleCount(0) " + Ghosts::SampleCount(0)),
                            Is(sampled, "Ghosts::Sample(0, 1) false"), Is(placed && Abs(px - x) < 1 && Abs(py - y) < 1 && Abs(pz - z) < 1, "Ghosts::Position at a sample's time is not the sample"),
                            Is(Ghosts::Name(99999) == "", "Ghosts::Name past the end not empty")};
+        // Ghosts come in rank order, each rank once; the first is rank 1 when every entry had a replay to load.
+        bool ascending = true;
+        for (int i = 1; i < Ghosts::Count(); i++)
+            if (Ghosts::Rank(i) <= Ghosts::Rank(i - 1))
+                ascending = false;
+        c.insertLast(Is(ascending, "Ghosts::Rank isn't strictly ascending"));
+        c.insertLast(Is(Ghosts::WithoutReplay() > 0 || Ghosts::Rank(0) == 1, "Ghosts::Rank(0) " + Ghosts::Rank(0) + " with every entry's replay there"));
         // Splits come from the replays: one per checkpoint taken, none on a track without checkpoints.
         int withSplits = 0;
         for (int i = 0; i < Ghosts::Count(); i++)
@@ -2102,9 +2113,11 @@ void RegisterTrack()
             return "SKIP: the track phase was not pointed at the workshop test map";
         return Is(!Race::StartLocal(), "Race::StartLocal accepted a workshop map");
     });
-    Add("track", "Tracks::Open reached the track", "Tracks::Open,Tracks::OpenState", function() {
+    // The track phase opens its track with OpenWorkshop (the test map), OpenLocal or Open (OpenLevel), so this covers
+    // only OpenState; Tracks::Open itself is covered by its refusal in "Tracks official".
+    Add("track", "The track phase's track opened", "Tracks::OpenState", function() {
         string state = Tracks::OpenState();
-        return Is(Race::OnTrack() && state.findFirst("error") != 0, "Tracks::Open: on track " + Race::OnTrack() + ", Tracks::OpenState '" + state + "'");
+        return Is(Race::OnTrack() && state.findFirst("error") != 0, "the track phase's track: on track " + Race::OnTrack() + ", Tracks::OpenState '" + state + "'");
     });
     Add("track", "Race track info", "Race::OnTrack,Race::TrackKey,Race::TrackName,Race::TrackAuthor,Race::AuthorTime,Race::IsCustomTrack,Race::IsActive,Race::IsComplete,Host::MapNumber", function() {
         if (Race::AuthorTime() <= 0)
@@ -2970,6 +2983,8 @@ void RegisterRace()
                 return WAIT;
             if (!Race::LoadBall(savedBall, false))
                 return "Race::LoadBall false";
+            if (!Race::IsPractice())
+                return "Race::IsPractice false after Race::LoadBall (it must make the run practice first)";
             step = 2;
             return WAIT;
         }
@@ -2981,6 +2996,19 @@ void RegisterRace()
     Add("race", "Race pause", "Race::SetPaused,Race::IsPaused", function() {
         if (step == 0)
         {
+            // Pausing needs a run that doesn't count. Normally "Race save and load the ball" made this run practice;
+            // if not, a running run that counts must refuse, and practice (which never finishes) is turned on here.
+            if (!Race::IsPractice())
+            {
+                if (Race::IsActive() && Race::SetPaused(true))
+                {
+                    Race::SetPaused(false);
+                    return "Race::SetPaused(true) paused a run that counts";
+                }
+                Race::StartPractice();
+                if (!Race::IsPractice())
+                    return Elapsed() > 4 ? "no practice run to pause (Race::StartPractice didn't take)" : WAIT;
+            }
             if (!Race::SetPaused(true))
                 return "Race::SetPaused(true) false";
             step = 1;
@@ -3115,6 +3143,8 @@ void RegisterRace()
     Add("race", "Race practice", "Race::StartPractice,Race::IsPractice", function() {
         if (step == 0)
         {
+            // Earlier tests (LoadBall, pause) usually left this run practice already: then this checks that
+            // StartPractice keeps it so (practice can't be turned off); otherwise that it turns it on.
             Race::StartPractice();
             step = 1;
             return WAIT;
@@ -4178,11 +4208,14 @@ void RegisterLocalMapsNetSources()
         int published = Tracks::InstallLocalMap("Map_LevelEditorMain&apitestpub_AnythingGoes.balledit");
         string pubState = Tracks::OpenState();
         int notMap = Tracks::InstallLocalMap("shapes.txt");
+        string notMapState = Tracks::OpenState();
         int outside = Tracks::InstallLocalMap("../plugin-manager/info.toml");
+        string outsideState = Tracks::OpenState();
         int asNew = Tracks::InstallLocalMapAs("apitest_as.balledit", "Map_LevelEditorMain&apitest as_AnythingGoes.balledit");
         int asAgain = Tracks::InstallLocalMapAs("apitest_as.balledit", "Map_LevelEditorMain&apitest as_AnythingGoes.balledit");
         int asPublished = Tracks::InstallLocalMapAs("apitestpub_as.balledit", "Map_LevelEditorMain&apitest aspub_AnythingGoes.balledit");
         int asBadTarget = Tracks::InstallLocalMapAs("apitest_as.balledit", "..\Map_LevelEditorMain&x_AnythingGoes.balledit");
+        string asBadTargetState = Tracks::OpenState();
         int asNotMap = Tracks::InstallLocalMapAs("apitest_as.balledit", "notamap.txt");
         bool missing = Tracks::OpenLocal("no such map of the api tests");
         string missingState = Tracks::OpenState();
@@ -4194,6 +4227,9 @@ void RegisterLocalMapsNetSources()
                            Is(first >= 0 && again == 0, "Tracks::InstallLocalMap answered " + first + " then " + again + " (" + Tracks::OpenState() + ")"),
                            Is(published == -1 && pubState.findFirst("published") >= 0, "Tracks::InstallLocalMap of a published map: " + published + " " + pubState),
                            Is(notMap == -1 && outside == -1, "Tracks::InstallLocalMap of a file that isn't a map: " + notMap + ", " + outside),
+                           Is(notMapState.findFirst("error: not an editor map file") == 0, "Tracks::OpenState after a file that isn't a map: " + notMapState),
+                           Is(outsideState.findFirst("error: not a file in the plugin's own folder") == 0, "Tracks::OpenState after a path outside the plugin: " + outsideState),
+                           Is(asBadTargetState.findFirst("error: the target isn't") == 0, "Tracks::OpenState after a bad target: " + asBadTargetState),
                            Is(asNew >= 0 && asAgain == 0, "Tracks::InstallLocalMapAs answered " + asNew + " then " + asAgain),
                            Is(asPublished == -1 && asBadTarget == -1 && asNotMap == -1, "Tracks::InstallLocalMapAs refusals: " + asPublished + ", " + asBadTarget + ", " + asNotMap),
                            Is(!missing && missingState.findFirst("error") == 0, "Tracks::OpenLocal of a missing map: " + missingState),
@@ -4272,13 +4308,21 @@ void RegisterLocalMapsNetSources()
                            Is(Ghosts::ReplayBall("not a replay") == 0, "Ghosts::ReplayBall took text that isn't a replay"),
                            Is(Ghosts::ReplayTime(id + 100000) == -1, "Ghosts::ReplayTime of an unknown id")};
         Draw::Remove(id);
+        // the ball is gone, and its replay's time and name with it
+        c.insertLast(Is(Ghosts::ReplayTime(id) == -1 && Ghosts::ReplayName(id) == "",
+                        "Ghosts::ReplayTime/ReplayName after Draw::Remove: " + Ghosts::ReplayTime(id) + " '" + Ghosts::ReplayName(id) + "'"));
         return All(c);
     });
     Add("race", "Race split reference", "Race::SetSplitReference,Race::ClearSplitReference", function() {
         if (step == 0)
         {
+            // an invalid split is refused with the whole call (nothing set), so no split moves to another checkpoint
+            array<double> bad = {5.0, 0.0, 9.5};
+            if (Race::SetSplitReference(Race::TrackKey(), bad, 12.25))
+                return "Race::SetSplitReference took a split of 0";
             array<double> splits = {5.0, 9.5};
-            Race::SetSplitReference(Race::TrackKey(), splits, 12.25);
+            if (!Race::SetSplitReference(Race::TrackKey(), splits, 12.25))
+                return "Race::SetSplitReference refused valid splits";
             mark = Log::LineCount();
             Console::Run("splitref");
             step = 1;

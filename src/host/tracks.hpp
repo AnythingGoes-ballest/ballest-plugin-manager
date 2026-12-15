@@ -46,6 +46,8 @@ std::string PreviewImage(uint64_t id, uint64_t preview);
 // Opens a workshop track by id, downloading it first if needed; OpenState tells how it is going.
 bool OpenWorkshop(uint64_t id);
 std::string OpenState();                                // "idle", "downloading", "opening", "open", "error: ..."
+// OpenState set to "error: <why>" by a caller that refused the request before it reached here (a plugin's file path).
+void RefuseOpen(const std::string& why);
 
 // A map file of the player's own (a name in the game's UserSavedMaps folder; never published) opened as a normal
 // race, as the game opens a workshop map (OpenState tells how it went). LocalMapsFolder: that folder, or "".

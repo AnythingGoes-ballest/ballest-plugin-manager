@@ -280,7 +280,13 @@ void Search(const std::string& text) {
 std::string SearchState() { return gSearchState; }
 
 namespace {
-std::map<uint64_t, bool> gPreviewAsked;
+// A preview's download, asked for once and once more if no picture came of it (a failed download isn't final).
+struct PreviewAsk {
+    double at = 0;
+    int times = 0;
+};
+constexpr double kPreviewRetryAfter = 20;      // seconds after the first ask before the one retry
+std::map<uint64_t, PreviewAsk> gPreviewAsked;
 std::wstring PreviewFile(uint64_t id) { return hostlog::DataDir() + L"\\cache\\previews\\" + std::to_wstring(id) + L".jpg"; }
 bool Exists(const std::wstring& path) { return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES; }
 }  // namespace
@@ -298,8 +304,11 @@ std::string PreviewImage(uint64_t id, uint64_t preview) {
     }
     const std::wstring mine = PreviewFile(id);
     if (Exists(mine)) return eng::Narrow(mine.c_str(), static_cast<int>(mine.size()));
-    if (!preview || gPreviewAsked[id]) return "";
-    gPreviewAsked[id] = true;
+    if (!preview) return "";
+    PreviewAsk& ask = gPreviewAsked[id];
+    if (ask.times >= 2 || (ask.times == 1 && game::Seconds() - ask.at < kPreviewRetryAfter)) return "";
+    ask.at = game::Seconds();
+    ++ask.times;
     steam::DownloadFile(preview, [id](bool ok, std::string bytes) {
         if (!ok || bytes.empty()) return;
         const std::wstring dir = hostlog::DataDir() + L"\\cache";
@@ -321,7 +330,11 @@ const std::vector<steam::Item>& Results() { return gResults; }
 int Total() { return gTotal; }
 
 bool OpenWorkshop(uint64_t id) {
-    if (!steam::Available() || !id) {
+    if (!id) {
+        gOpenState = "error: not a workshop id (a number)";
+        return false;
+    }
+    if (!steam::Available()) {
         gOpenState = "error: Steam isn't available";
         return false;
     }
@@ -342,6 +355,7 @@ bool OpenWorkshop(uint64_t id) {
 }
 
 std::string OpenState() { return gOpenState; }
+void RefuseOpen(const std::string& why) { gOpenState = "error: " + why; }
 
 namespace {
 Obj LevelManager() {

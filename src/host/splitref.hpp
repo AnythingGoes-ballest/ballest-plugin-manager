@@ -19,7 +19,8 @@
 namespace splitref {
 
 void Frame();
-void Set(int owner, const std::string& trackKey, const std::vector<double>& splits, double total);
+// False (nothing changed) when a split isn't a positive time; `error` then says which.
+bool Set(int owner, const std::string& trackKey, const std::vector<double>& splits, double total, std::string* error);
 void Clear(int owner);
 std::string Status();           // for tests: what the widget holds now and whether the reference applies
 

@@ -491,6 +491,7 @@ int LoadLocal(const std::wstring& path) {
     ++gSerial;                          // anything still downloading is dropped
     gQueue.clear();
     gDownloading = gWaiting = 0;
+    gNoReplay.clear();                  // the file's runs all have a path: none is without a replay
     gGhosts.swap(loaded);
     gEntries = static_cast<int>(gGhosts.size());
     gLoadedGeneration = game::Generation();

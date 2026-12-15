@@ -21,7 +21,7 @@
 
 namespace leaderboard {
 void RestoreRaceSession();                     // back from replay mode (below)
-void ApplyOwnReplay();                        // the own-best replay into the open session (below)
+bool ApplyOwnReplay(std::string* error = nullptr);  // the own-best replay into the open session (below)
 std::string OwnId();
 namespace {
 
@@ -239,6 +239,7 @@ struct BuiltRow {
 };
 std::vector<BuiltRow> gBuilt;
 std::wstring gIconFile;                 // the tab button's icon (a plugin's image), or the game's list icon
+int gIconOwner = -1;                    // the plugin that set it: shown only while that plugin's rows are the ones shown
 
 struct Margin4 {
     float left, top, right, bottom;
@@ -269,7 +270,7 @@ struct SlateChildSize {
 };
 
 Obj TabIcon() {
-    if (!gIconFile.empty())
+    if (!gIconFile.empty() && gIconOwner == gRowsOwner)
         if (Obj t = cosmetics::LoadTexture(gIconFile)) return t;
     return cosmetics::LoadAsset(L"/Game/Art/UI/Textures/T_List_Icon.T_List_Icon");
 }
@@ -662,8 +663,24 @@ void RowsFrame() {
 }
 }  // namespace
 
+namespace {
+// The tab button shows the icon as it is now (after the icon or the rows' owner changed).
+void RefreshIcon() {
+    if (Obj tab = eng::Get(gTab))
+        if (Obj icon = TabIcon()) eng::Call(tab, "UpdateIcon", icon);
+}
+// Another plugin's icon goes when the rows change owner, and a plugin's own icon when its rows are taken away.
+void DropIconOf(int owner) {
+    if (gIconOwner != owner || gIconFile.empty()) return;
+    gIconFile.clear();
+    gIconOwner = -1;
+    RefreshIcon();
+}
+}  // namespace
+
 void SetExtraRows(int owner, const std::string& title, const std::vector<std::string>& names, const std::vector<double>& times,
                   const std::vector<bool>& ghosts, const std::vector<bool>& pinned) {
+    if (owner != gRowsOwner && gIconOwner != owner) DropIconOf(gIconOwner);
     gRowsOwner = owner;
     gRowsTitle = title;
     gRows.clear();
@@ -688,7 +705,11 @@ int ExtraRowPinClicked() {
 void TestPinRow(int row) { gPinClicked = row; }
 
 void ClearRowsOf(int owner) {
-    if (owner == gRowsOwner) gRows.clear();
+    if (owner == gRowsOwner) {
+        gRows.clear();
+        gRowsOwner = -1;
+    }
+    DropIconOf(owner);
     ClearSource(owner);
 }
 
@@ -795,11 +816,17 @@ bool SetRowGhost(int owner, int row, const std::string& steamId, const std::stri
 
 bool ClearRowGhost(int owner) {
     if (owner != gSourceOwner || gGhostId.empty()) return false;
-    if (SourceApplies()) nativeghost::Select(gGhostId, 2, nullptr);
+    if (!SourceApplies()) {
+        // Another track: the ghost went with the source's track, so nothing is hidden here; the host forgets it.
+        gGhostRow = -1;
+        gGhostId.clear();
+        return false;
+    }
+    nativeghost::Select(gGhostId, 2, nullptr);
     hostlog::Info("leaderboard: ghost of " + gGhostId + " off; restarting");
     gGhostRow = -1;
     gGhostId.clear();
-    if (SourceApplies()) RestartRace();
+    RestartRace();
     return true;
 }
 
@@ -810,11 +837,19 @@ std::string OwnId() {
     return own ? std::to_string(own) : std::string();
 }
 // the own-best replay into the open session (after the game's own set-up loaded whatever it keeps)
-void ApplyOwnReplay() {
+// False (with the reason) if there is a replay to apply and it can't be: no own Steam id, or the game refused it.
+bool ApplyOwnReplay(std::string* error) {
+    if (gOwnReplay.empty()) return true;
     const std::string own = OwnId();
-    if (gOwnReplay.empty() || own.empty()) return;
+    if (own.empty()) {
+        if (error) *error = "the player's own Steam id isn't known";
+        return false;
+    }
     std::string why;
-    if (!nativeghost::Load(own, gOwnReplay, &why)) hostlog::Warn("leaderboard: own best replay refused: " + why);
+    if (nativeghost::Load(own, gOwnReplay, &why)) return true;
+    hostlog::Warn("leaderboard: own best replay refused: " + why);
+    if (error) *error = "the game refused the replay: " + why;
+    return false;
 }
 
 bool SetOwnReplay(int owner, const std::string& replayJson, std::string* error) {
@@ -823,12 +858,29 @@ bool SetOwnReplay(int owner, const std::string& replayJson, std::string* error) 
         return false;
     }
     if (!SourceApplies(error)) return false;
+    // A replay is checked before it is kept, so true means it can be used ("" goes back to the game's own record).
+    if (!replayJson.empty()) {
+        if (OwnId().empty()) {
+            if (error) *error = "the player's own Steam id isn't known";
+            return false;
+        }
+        ghostdata::Replay parsed;
+        std::string why;
+        if (!ghostdata::Parse(replayJson, &parsed, &why) || parsed.samples.empty()) {
+            if (error) *error = "not a replay (" + why + ")";
+            return false;
+        }
+    }
     if (replayJson == gOwnReplay) return true;
+    const std::string before = gOwnReplay;
     gOwnReplay = replayJson;
     nativeghost::SetRealSkins(true);
     if (gWatchSession) return true;             // applied when the race's session opens again
-    if (!nativeghost::OpenSession("", error)) return false;
-    ApplyOwnReplay();
+    // Refused by the game: the one kept before stays.
+    if (!nativeghost::OpenSession("", error) || !ApplyOwnReplay(error)) {
+        gOwnReplay = before;
+        return false;
+    }
     hostlog::Info("leaderboard: the player's own best ghost from a replay (" + std::to_string(replayJson.size()) + " bytes)");
     return true;
 }
@@ -892,8 +944,8 @@ void TestClickRow(int row) { gClicked = row; }
 void SetExtraRowsIcon(int owner, const std::wstring& file) {
     if (owner != gRowsOwner && gRowsOwner >= 0) return;
     gIconFile = file;
-    if (Obj tab = eng::Get(gTab))
-        if (Obj icon = TabIcon()) eng::Call(tab, "UpdateIcon", icon);
+    gIconOwner = file.empty() ? -1 : owner;
+    RefreshIcon();
 }
 
 void TestToggleTab() { gTestToggle = true; }

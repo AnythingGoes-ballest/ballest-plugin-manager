@@ -158,6 +158,8 @@ void Finish(Obj widget) {
 
 void Frame() {
     if (!Applies()) {
+        // The reference doesn't apply here (another track, or a new key set): the game's own splits go back in.
+        GiveBack();
         gFinishedRun.clear();
         return;
     }
@@ -182,13 +184,20 @@ void Frame() {
     Finish(widget);
 }
 
-void Set(int owner, const std::string& trackKey, const std::vector<double>& splits, double total) {
+bool Set(int owner, const std::string& trackKey, const std::vector<double>& splits, double total, std::string* error) {
+    // An invalid split is refused with the whole call: dropping it would move every later split to the wrong checkpoint.
+    for (size_t i = 0; i < splits.size(); ++i)
+        if (!std::isfinite(splits[i]) || splits[i] <= 0 || splits[i] >= 1e6) {
+            if (error) *error = "split " + std::to_string(i) + " isn't a time in seconds (above 0 and under 1000000); nothing changed";
+            return false;
+        }
+    // A different key (or owner) first gives the game's own splits back; Frame puts the new reference in where it applies.
+    if (owner != gOwner || trackKey != gKey) GiveBack();
     gOwner = owner;
     gKey = trackKey;
-    gSplits.clear();
-    for (double s : splits)
-        if (std::isfinite(s) && s > 0 && s < 1e6) gSplits.push_back(s);
+    gSplits = splits;
     gTotal = std::isfinite(total) && total > 0 ? total : 0;
+    return true;
 }
 
 void Clear(int owner) {

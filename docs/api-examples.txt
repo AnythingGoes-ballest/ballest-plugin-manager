@@ -1446,7 +1446,9 @@ if (Race::OnTrack() && Race::IsActive())
 
 == Race::Restarts
 Restarts from the beginning of the track since the game started: Backspace, or R before the first checkpoint.
-Checkpoint respawns and falls don't count. It comes from the game's own counter, so rebinding keys changes nothing.
+Checkpoint respawns and falls don't count. The host counts it itself: each new run the game starts on the same ball
+(the run's attempt serial changes, whatever key or button asked for it) after a run that was raced, except a return
+to the start right after a fall. So rebinding keys changes nothing; the first run on a new map isn't a restart.
 --
 // Count new restarts
 int now = Race::Restarts();
@@ -1526,7 +1528,8 @@ wasComplete = Race::IsComplete();
 
 == Race::TrackKey
 The track, as a key to keep records by: `map:<map>` for the game's own tracks, `custom:<Workshop id or local>:<file>`
-for custom ones. "" until the race UI has loaded.
+for custom ones. "" off a track, and until the host first reads the track (its first frame on it); on a custom track
+also while the game hasn't named the map file it loads.
 --
 string key = Race::TrackKey();
 if (key != "")
@@ -1551,7 +1554,8 @@ if (image != "")
     window.AddImage(image, 160, 90);
 
 == Race::AuthorTime
-The track's author time in seconds, from the medal row; 0 until the race has started.
+The track's author time in seconds, read from the race UI's author medal row (also before Play, once that row shows a
+time); 0 off a track and until the row has a time.
 --
 double t = Race::AuthorTime();
 
@@ -2560,15 +2564,16 @@ The leaderboard on the right while you're in a map.
 
 == Leaderboard::Players
 How many players have a time on the leaderboard on screen inside a map (Steam's count for that board), or -1 when
-there isn't one on screen or Steam hasn't answered yet.
+the in-map board is hidden or not there, Steam hasn't answered yet, or the board has no entries (Steam's 0 reads -1).
 --
 int players = Leaderboard::Players();
 if (players > 0)
     Log::Info(players + " players on this track");
 
 == Leaderboard::SetTitleNote
-Shows a short note after the leaderboard's title, kept there when the game rebuilds its screens; `""` removes it. It
-goes when the plugin stops. If two plugins set one, the last one shows.
+Shows a short note after the leaderboard's title, kept there when the game rebuilds its screens; `""` removes it (from
+any plugin, whoever set it). It goes when the plugin that set it stops. There is one note for all plugins: the last one
+set shows.
 --
 Leaderboard::SetTitleNote("· 12,345 players");
 
@@ -2583,8 +2588,8 @@ if (players > 0)
 
 == Leaderboard::SetOverallNote
 Shows a short note before the "overall" label of the main menu's leaderboard bar, kept there when the game rebuilds its
-screens; `""` removes it. It goes when the plugin stops. If two plugins set one, the last one shows. Requires host
-0.22.0.
+screens; `""` removes it (from any plugin, whoever set it). It goes when the plugin that set it stops. There is one
+note for all plugins: the last one set shows. Requires host 0.22.0.
 --
 Leaderboard::SetOverallNote("12,583");
 
@@ -2594,7 +2599,9 @@ and friends buttons, switches the board to them (and those two switch it back). 
 with a rank, a name and a time (in seconds, shown the way the game shows its own), under `title`. `ghosts` sets how each
 row's ghost toggle looks (on or off) and `pinned` marks rows with a lime bar and a lime rank. Clicks on a row don't
 start the game's ghost download: read them with `ExtraRowClicked` and `ExtraRowPinClicked` (a click on the rank). An
-empty `names` removes the button. If two plugins set rows, the last one shows. Requires host 0.24.0.
+empty `names` removes the button. There is one set of rows for all plugins: the last plugin to set rows owns them
+(they go when it stops), and the clicks and `ExtraRowsShown` below are about those rows, whichever plugin asks.
+Requires host 0.24.0.
 --
 array<string> names = {"run 1", "run 2"};
 array<double> times = {41.2, 39.8};
@@ -2603,25 +2610,29 @@ Leaderboard::SetExtraRows("my runs", names, times, ghosts);
 
 == Leaderboard::SetExtraRowsIcon
 The image on the extra rows' button: a PNG or JPEG in the plugin's folder (or a full path); `""` for the game's own
-list icon. Requires host 0.24.0.
+list icon. Ignored while another plugin owns the rows. The icon goes back to the game's own when the rows change to
+another plugin or your plugin stops. Requires host 0.24.0.
 --
 Leaderboard::SetExtraRowsIcon("runs.png");
 
 == Leaderboard::ExtraRowsShown
-Whether the leaderboard shows your extra rows now (their button was clicked). Requires host 0.24.0.
+Whether the leaderboard shows the extra rows now (their button was clicked): the rows of whichever plugin set them
+last, not only yours. Requires host 0.24.0.
 --
 if (Leaderboard::ExtraRowsShown())
     Log::Info("showing my rows");
 
 == Leaderboard::ExtraRowClicked
-The extra row clicked since you last asked (not on its rank), or -1. Requires host 0.24.0.
+The extra row clicked since it was last asked (not on its rank), or -1. One click for all plugins: the first plugin
+to ask takes it, and the others read -1. Requires host 0.24.0.
 --
 int row = Leaderboard::ExtraRowClicked();
 if (row >= 0)
     Log::Info("row " + row + " clicked");
 
 == Leaderboard::ExtraRowPinClicked
-The extra row whose rank was clicked since you last asked (a pin), or -1. Requires host 0.24.0.
+The extra row whose rank was clicked since it was last asked (a pin), or -1. Shared like `ExtraRowClicked`: the
+first plugin to ask takes it. Requires host 0.24.0.
 --
 int row = Leaderboard::ExtraRowPinClicked();
 if (row >= 0)
@@ -2646,7 +2657,8 @@ Ghosts::Load("", 0);     // then everyone
 
 == Ghosts::LoadFile
 Runs from a text file in the plugin's own folder instead of a leaderboard, replacing the runs loaded (anything still
-downloading is dropped; `Leaderboard()` reads `"local"`). Every other Ghosts function works on them. Returns how many
+downloading is dropped; `Leaderboard()` reads `"local"`, `Entries()` the number of runs read and `WithoutReplay()`
+0). Every other Ghosts function works on them. Returns how many
 runs it read, or -1 if the file can't be read, isn't this format, or isn't the plugin's own (the same rule as
 `Plugins::ReadFile`). The format, tab-separated:
 
@@ -2667,8 +2679,10 @@ through many files). Requires host 0.25.0.
 Ghosts::PrefetchFile("runs/" + (shown + 1) + ".txt");
 
 == Ghosts::PrefetchReady
-Whether a `PrefetchFile` is done. `LoadFile` works either way; before this is true it reads the file itself.
-Requires host 0.25.0.
+Whether a `PrefetchFile` is done. `LoadFile` works either way; before this is true it reads the file itself. False
+again once `LoadFile` has taken the prefetched runs, and false for a file whose prefetch was dropped: the host keeps
+about seven at once and forgets them all when more are asked for. A file that failed to parse reads true (`LoadFile`
+then reads it again and returns -1). Requires host 0.25.0.
 --
 if (Ghosts::PrefetchReady(next))
     Ghosts::LoadFile(next);
@@ -2764,7 +2778,9 @@ for (uint k = 0; k < order.length(); k++)
     route += (k == 0 ? "" : ",") + order[k];
 
 == Ghosts::CheckpointCount
-How many checkpoints the track on screen has (the finish is one of them).
+How many checkpoints the track on screen has. On most tracks these are its goals (`BP_Checkpoint_C`), and the finish
+is one of them. On a track with fewer than two goals but checkpoint strips (The Tower CPs) the strips are the
+checkpoints, numbered from the bottom up, and the finish isn't among them.
 --
 Log::Info(Ghosts::CheckpointCount() + " checkpoints");
 
@@ -2818,7 +2834,8 @@ don't roll. A member whose skin doesn't load keeps its colour. Call it after `Cr
 Ghosts::CrowdSkins(crowd);
 
 == Ghosts::CrowdTrails
-A see-through trail for each member shown (`CrowdTimes`), in its colour group's colour (radius in cm, opacity from 0
+A see-through trail for each member shown (`CrowdTimes`; a member it doesn't reach, or every member before it is
+called, counts as shown here), in its colour group's colour (radius in cm, opacity from 0
 to 1, as `Draw::Tube`'s). They are built a few each frame, top ranks first, so there's no hitch. Several trails share
 one mesh, so they can't be hidden one by one: call it again after `CrowdTimes` changes who's shown, and they're built
 again for those.
@@ -2871,12 +2888,14 @@ Ghosts::CrowdGroupGlass(crowd, 1, 0.3f);     // group 1 dimmed
 
 == Ghosts::CrowdTimes
 Per ghost (indexed by ghost, for every ghost loaded): its time offset (added to the time `CrowdPlace` is given), and
-whether it's shown.
+whether it's shown. A ghost these arrays don't reach (before the first call, or past their end) has offset 0, is not
+shown by `CrowdPlace` (its ball is drawn at size 0), but does get a trail from `CrowdTrails`.
 --
 Ghosts::CrowdTimes(crowd, offsets, shown);
 
 == Ghosts::CrowdPlace
-Puts every ball of the crowd where its ghost is at `time` (plus its offset), in one go. Call it every frame.
+Puts every ball of the crowd where its ghost is at `time` (plus its offset), in one go. Call it every frame. Only the
+ghosts `CrowdTimes` shows get a ball: until it has been called, no ball shows.
 --
 Ghosts::CrowdPlace(crowd, time);
 
@@ -2896,7 +2915,9 @@ beginning, the finish, or leaving the track (checkpoint respawns and falls stay 
 aren't kept). The host records them
 about ten times a second in the game's own replay format and keeps them in its `runs` folder, the newest ten across
 every track (`SetKeep`) plus any you pin. Runs are numbered newest first (0 is the latest), so a run's number changes as
-new ones come; `Id` stays the same. Everything here needs host 0.24.0.
+new ones come; `Id` stays the same. Not every attempt is kept: one with fewer than 5 samples,
+shorter than 1 s on the race clock, on a track with no `Race::TrackKey`, or unfinished with the ball never 300 cm from
+where it started is dropped. Everything here needs host 0.24.0.
 
 == Runs::SetKeep
 How many runs are kept (1 to 500, 10 until set); the oldest go first. Pinned runs don't count.
@@ -2904,7 +2925,7 @@ How many runs are kept (1 to 500, 10 until set); the oldest go first. Pinned run
 Runs::SetKeep(25);
 
 == Runs::Count
-How many runs are kept now.
+How many runs are kept now (the attempts dropped by the rules above aren't among them).
 --
 for (int i = 0; i < Runs::Count(); i++)
     Log::Info(Runs::TrackName(i) + ": " + Runs::Time(i));
@@ -2953,7 +2974,9 @@ Pins a run (kept whatever comes after it, not counted toward `SetKeep`) or unpin
 Runs::SetPinned(0, true);
 
 == Runs::Elapsed
-Seconds since the start of the run going on now, by the race's own clock; -1 without one.
+Seconds since the start of the run going on now, by the race's own clock; -1 without one: off a track, before the race
+is running (the countdown), in a practice run, and once the run has ended. It's the furthest the clock has gone in
+this run, so it never goes back.
 --
 double now = Runs::Elapsed();
 
@@ -2975,8 +2998,8 @@ the way the game opens them. Everything here needs host 0.14.0.
 
 == Tracks::Official
 The game's own tracks by level name, grouped as its playlists group them: each circuit season in order, then the
-collabs, then the trials (The Tower and The Tower CPs). Empty away from the main menu, where the game doesn't have
-them loaded.
+collabs, then the trials (The Tower and The Tower CPs). Read from the game instance's seasons and the game's playlist
+assets wherever the player is (not only on the main menu); a season the game hasn't set up yet is missing.
 --
 array<string>@ levels = Tracks::Official();
 
@@ -3035,13 +3058,15 @@ string id = Tracks::ResultId(0);
 
 == Tracks::ResultImage
 A search result's preview picture as a file on this computer (for `Window.AddImage`), or `""` until there is one:
-asking for it starts the download, so ask again a moment later.
+asking for it starts the download, so ask again a moment later. A download that brings no picture is tried once more
+when asked again 20 seconds or more after the first; after that it stays `""`.
 --
 string image = Tracks::ResultImage(0);
 
 == Tracks::OpenWorkshop
 Opens a workshop track by its id. If it isn't on this computer yet, Steam downloads it first, as the game's own track
-browser does. False if it can't start; `OpenState` tells how it goes.
+browser does. False if it can't start; `OpenState` tells how it goes (`"error: not a workshop id (a number)"` for
+an id that isn't one).
 --
 Tracks::OpenWorkshop(Tracks::ResultId(0));
 
@@ -3065,9 +3090,9 @@ Tracks::OpenLocal("Map_LevelEditorMain&My Map_AnythingGoes.balledit");
 Puts a map file that ships in your plugin's folder into the player's own maps folder, where the game opens local maps
 from (`Tracks::OpenLocal`). It copies when the map isn't there yet or your copy is newer; a copy the player edited since
 (newer than yours) is kept. Only an editor map file ("Map_LevelEditorMain&<name>_<type>.balledit") that was never
-published (its file must say `"levelPublishedFileId": -1`; a file that doesn't say is refused). 1 when copied, 0 when
-already there, -1 when not done: `OpenState` says why (the game may still be starting:
-try again a moment later). Requires host 0.26.0.
+published (its file must say `"levelPublishedFileId": -1`; a file that doesn't say is refused). `file` is a path in
+your plugin's folder (no `..`, drive or leading slash). 1 when copied, 0 when already there, -1 when not done:
+`OpenState` says why (the game may still be starting: try again a moment later). Requires host 0.26.0.
 --
 if (Tracks::InstallLocalMap("maps/Map_LevelEditorMain&My Map_AnythingGoes.balledit") >= 0)
     Tracks::OpenLocal("Map_LevelEditorMain&My Map_AnythingGoes.balledit");
@@ -3913,7 +3938,8 @@ if (Race::RunTainted(why))
 
 == Race::ClearLocalRecord
 Replaces the game's own record of one of the player's own never-published maps (`levelName` as `Race::TrackName`
-shows it) with an empty one: no best time, medal, splits or PB ghost. The game itself writes and saves it, through its
+shows it) with an empty one: no best time, splits or PB ghost. The medal the game awarded for the map is kept (it lives
+in the profile's separate medal map, which this doesn't touch). The game itself writes and saves it, through its
 own profile save (no save file is touched by the host). For a plugin whose records live elsewhere (its own server).
 It is done while that map is raced (the game files records by name only, so the map raced must be the player's own
 never-published one): at once if it is raced now, else the next time it is. True if cleared, queued or there was
@@ -3962,12 +3988,13 @@ double t = Runs::Elapsed();
 Ghosts::PlaceReplayBall(ghost, t < 0 ? 0 : t);
 
 == Ghosts::ReplayTime
-A replay ball's run time (its bestTime, seconds), -1 for no such ball. Requires host 0.26.0.
+A replay ball's run time (its bestTime, seconds), -1 for no such ball (also once it's gone: `Draw::Remove`, or a new
+map). Requires host 0.26.0.
 --
 Log::Info("ghost time " + Ghosts::ReplayTime(ghost));
 
 == Ghosts::ReplayName
-The player name in a replay ball's replay. Requires host 0.26.0.
+The player name in a replay ball's replay, "" for no such ball (also once it's gone). Requires host 0.26.0.
 --
 Log::Info("racing " + Ghosts::ReplayName(ghost));
 
@@ -4065,7 +4092,10 @@ if (course >= 0)
 
 == Campaigns::Show
 Opens the game's play page at the campaign's screen, from the main menu: for example when the player comes back from
-one of the campaign's races. False for an id that isn't one of yours.
+one of the campaign's races. False for an id that isn't one of yours. True means the request is queued, not done: the
+host opens the play page when the main menu is up and then the screen; if that hasn't happened within 10 seconds the
+request is dropped (a warning in the log), and a later `Show` from any plugin replaces one still waiting. Read
+`Shown` to know it's up.
 --
 // Back at the main menu after one of our races: our screen again
 if (raced && UI::MainMenuShown() && !Race::OnTrack())
@@ -4085,13 +4115,18 @@ Your own split reference for one track: while the race's `Race::TrackKey()` is `
 race timer compares each checkpoint against `splits` (cumulative seconds from the start, one per checkpoint, in the
 order they're taken) instead of the player's saved record, and the finish against `total` (seconds). An empty
 `splits` shows no checkpoint deltas, and a `total` of 0 no finish delta. Nothing is saved: the game's own record stays
-as it was, and other tracks are untouched. Call it again to change it. Requires host 0.26.0.
+as it was, and other tracks are untouched. Call it again to change it: with another key the game's own splits come
+back on the track the old key named. Every split must be a time above 0 (and under 1000000 s): otherwise nothing changes
+and it returns false (with a warning in the log), so no split moves to another checkpoint's place. There is one
+reference for all plugins: the last plugin to set it owns it, and `ClearSplitReference` from any other plugin then does
+nothing. Requires host 0.26.0.
 --
 array<double> splits = {10.0, 20.0, 30.0};
 Race::SetSplitReference(Race::TrackKey(), splits, 41.805);
 
 == Race::ClearSplitReference
-Gives the delta box back to the game's own record. Requires host 0.26.0.
+Gives the delta box back to the game's own record, if your plugin set the reference shown (the last one set, by any
+plugin); otherwise it does nothing. Requires host 0.26.0.
 --
 Race::ClearSplitReference();
 
@@ -4110,15 +4145,20 @@ if (Leaderboard::SetRowGhost(0, "76561198000000000", Net::Body(request)))
 == Leaderboard::SetOwnReplay
 Uses `replayJson` (the game's ghost JSON, e.g. the player's best downloaded from your server) as the player's own
 best on the current track while your `SetSource` applies: the game's PB ghost and the own row's replay come from it
-instead of the game's local record. Only on the player's own never-published maps, like `SetSource`. False (and a
-warning in the log) if it can't be used. Requires host 0.26.0.
+instead of the game's local record. Only on the player's own never-published maps, like `SetSource`. The replay is
+checked first: false (and a warning in the log) if your source doesn't apply, it isn't a replay, the player's own Steam
+id isn't known, or the game refuses it (the one set before then stays). While the game's replay mode is up it's kept
+and applied when the race's ghost session opens again (true without the game's answer). `""` goes back to the game's
+own record and is true; the ghost already loaded stays until the race's ghost session opens again (after replay mode
+or on a new map). Setting the same replay again is true and changes nothing. Requires host 0.26.0.
 --
 if (Leaderboard::SetOwnReplay(Net::Body(request)))
     Log::Info("PB ghost from the online best");
 
 == Leaderboard::ClearRowGhost
 Hides the ghost `SetRowGhost` showed and restarts the race, as the board's own toggle turning a ghost off. False if
-none is shown. Requires host 0.26.0.
+none is shown, if it isn't your source, or if your source no longer applies (another track: the ghost went with it,
+nothing is hidden or restarted, and `RowGhost` reads "" after). Requires host 0.26.0.
 --
 Leaderboard::ClearRowGhost();
 
@@ -4143,8 +4183,9 @@ Requires host 0.26.0.
 Leaderboard::WatchRowReplay(0, "76561198000000000", Net::Body(request));
 
 == Leaderboard::ExtraRowGhostClicked
-The row whose ghost toggle (the switch at the row's right end) was clicked since you last asked, or -1. A click
-there isn't also reported by `ExtraRowClicked`, which is the rest of the row (the tile). Requires host 0.26.0.
+The row whose ghost toggle (the switch at the row's right end) was clicked since it was last asked, or -1. A click
+there isn't also reported by `ExtraRowClicked`, which is the rest of the row (the tile). Shared like
+`ExtraRowClicked`: the first plugin to ask takes it. Requires host 0.26.0.
 --
 int row = Leaderboard::ExtraRowGhostClicked();
 if (row >= 0)
