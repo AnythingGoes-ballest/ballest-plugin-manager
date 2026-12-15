@@ -119,8 +119,9 @@ if (sourceButton.Clicked())
     Host::OpenUrl("https://github.com/AnythingGoes-ballest/ballest-grind-timer-plugin");
 
 == Host::SetClipboard
-Puts a short line of text (at most 200 characters, no line breaks) on the player's clipboard, so they can paste it
-elsewhere: a session code to send a friend, say. False if refused or the clipboard was busy. Every copy is logged.
+Puts a short line of text (1 to 200 characters, counted as Unicode characters rather than bytes, no line breaks) on
+the player's clipboard, so they can paste it elsewhere: a session code to send a friend, say. False if refused (empty,
+too long or more than one line) or the clipboard was busy. Every copy is logged.
 --
 if (copyButton.Clicked() && Host::SetClipboard(code))
     copyButton.label = "copied";
@@ -162,7 +163,8 @@ The plugin's version, `version` in its `info.toml`.
 string row = Plugins::Name(i) + "   " + Plugins::Version(i);
 
 == Plugins::Status
-The plugin's status: `"running"`, or why it stopped, for example `"stopped: exceeded its 30 ms budget"` or
+The plugin's status: `"running"`, or why it stopped, for example `"stopped: exceeded its 50 ms budget 4 times in a minute"` (50 ms unless its `info.toml` sets
+`timeout`) or
 `"exception: Null pointer access in void Update(float) line 10"`.
 --
 // Flag plugins that have stopped
@@ -306,7 +308,8 @@ if (Plugins::HostUpdateState() == "restart")
 @@ Settings
 Every loaded plugin's `[Setting]` variables, as a flat list. Index `i` runs from `0` to `Count() - 1`. A plugin
 normally just reads and assigns its own setting variables; these functions are for building a settings page.
-`Set` and `Reset` are for the plugin manager only. See [Settings](../../guides/settings.md).
+`Set` and `Reset` change any plugin's setting from the plugin manager, and a plugin's own from that plugin. See
+[Settings](../../guides/settings.md).
 
 == Settings::Count
 How many settings there are across all loaded plugins.
@@ -386,7 +389,10 @@ resetButton.visible = !Settings::IsDefault(i);
 
 == Settings::Set
 Sets a setting from text: the plugin manager any plugin's, a plugin its own (for a settings panel of its own).
-Numbers are clamped to `min`/`max`. Returns false if the text isn't a value of the setting's type. The owner's
+A number must be the whole text and finite (`"5x"`, `"nan"` and `"inf"` are refused); it's clamped to `min`/`max`
+when the setting has both, and rounded for an `int` or `uint`. Returns false, changing nothing, if the text isn't a
+value of the setting's type: also a whole number outside an `int`'s range, or a negative for a `uint` without a
+range, or another plugin's setting changed by a plugin that isn't the plugin manager. The owner's
 `OnSettingsChanged()` runs before its next `Update`.
 --
 if (input.Submitted() && !Settings::Set(i, input.text))
@@ -449,7 +455,9 @@ bool update = Plugins::InstalledVersion(Registry::Id(i)) != "" &&
               Plugins::InstalledVersion(Registry::Id(i)) != Registry::Version(i);
 
 == Registry::Page
-The plugin's GitHub page, `https://github.com/<owner>/<repo>`.
+The plugin's GitHub page: `https://github.com/<owner>/<repo>`, or for a plugin kept in a folder of a bigger repo,
+`https://github.com/<owner>/<repo>/tree/<commit>/<folder>` (that folder at the listed version's commit). `""` for an
+index out of range.
 --
 if (githubButton.Clicked())
     Host::OpenUrl(Registry::Page(i));
@@ -478,8 +486,10 @@ Runs the host's own commands, the same ones as the in-game console (the plugin m
 They're for measuring and debugging. The list is in `src/host/testchannel.hpp`.
 
 == Console::Run
-Runs a host command on the next frame. Its output goes to the log. Only the plugin manager's console box can use it
-(host 0.23.4 and newer: other plugins' calls are ignored, and plugins that use it are not accepted in the registry).
+Runs a host command on the next frame. Its output goes to the log. Only an essential plugin (the bundled plugin
+manager, for its console box) can use it, and the API tests (`api-tests`) in a completely sandboxed test copy (host
+0.23.4 and newer: other plugins' calls are ignored with a warning in the log, and plugins that use it are not accepted
+in the registry).
 In a player's game only commands that read run; commands that change the game (moving the ball, time, pausing,
 calling game functions, engine console commands, key presses) are refused, so nothing can help a run.
 --
@@ -490,6 +500,10 @@ Console::Run("viewtarget");
 This plugin's saved values: text by key, kept across launches, one file per plugin in
 `%LOCALAPPDATA%\Ballest\Saved\PluginManager\storage\`. Each plugin only sees its own. Settings are saved
 automatically; use Storage for everything else.
+
+The file has one `key=value` line per value, so keys and values are kept to one line: a line break in a key or a
+value is saved as a space, and an `=` in a key as `_` (`"a=b"` and `"a_b"` are the same key). Settings share the file,
+under the keys `setting.<variable name>`: don't use keys starting `setting.` for anything else.
 
 == Storage::Get
 The saved value for a key, or `fallback` if there's none.
@@ -2422,6 +2436,11 @@ Custom cosmetics are only worn on the player's own ball (the menu ball and the r
 what other players see, keep the last game cosmetic chosen. Files (images, models) must be inside the plugins folder.
 Ids must be unique per kind; start them with your plugin's id.
 
+An `Add...` called before the game is ready (no player controller yet, as in a plugin's `Main` at the game's start) is
+kept and made once the game is ready, and returns true at once if its id isn't empty (and, for a hat, it has a mesh or
+a model). Whether it could really be made then (a bad model or picture, say) shows only as a warning in the log later.
+An `Add...` called once the game is ready answers for itself.
+
 == Cosmetics::AddBall
 Adds a ball. `AddBall(id, name, image, preview, model)`:
 
@@ -2530,8 +2549,8 @@ The extra worn in a slot, or `""` for none. It changes when the player picks a t
 Storage::Set("arms", Cosmetics::EquippedExtra("arms"));
 
 @@ Data
-Small, bounded helpers for sending data through text-only transports. Inputs are limited to 2 MB. Invalid or
-oversized inputs return an empty string.
+Small, bounded helpers for sending data through text-only transports. `Pack` and `Digest` take up to 2 MB of text;
+`Unpack` takes packed text up to 4 MB and restores at most 2 MB. Invalid or oversized inputs return an empty string.
 
 == Data::Pack
 Compresses a non-empty string with Windows XPRESS_HUFF and returns versioned, unpadded base64 text. The result can be
@@ -3125,7 +3144,7 @@ Starts a search of every map: `text` to match (in a title, description or tag; `
 `"relevance"` (needs text), `"top"`, `"trending"` (over the last `days` days), `"new"`, `"updated"`, `"played"`,
 `"subscribed"`, `"liked"` or `"unrated"`, then `page` (1-based, 50 maps a page). `withTags` are tags a map needs (all
 of them, or any one with `anyTag`), `withoutTags` tags it mustn't have. Returns the query's number, or -1 (with a
-warning in the log) for an unknown sort or without Steam.
+warning in the log) for an unknown sort, `"relevance"` with empty `text`, or without Steam.
 --
 int newest = Workshop::Find("", "new");
 array<string> with = {"flow"}, without = {"troll"};
@@ -3274,8 +3293,9 @@ The ids of every workshop map the game's save has a time for.
 Log::Info(Workshop::Finished().length() + " workshop maps finished");
 
 == Workshop::MyRank
-Your place on a map's leaderboard: -1 while it's being looked up (asking starts it, for a map a query has returned),
-0 if you have no time on it, else your rank.
+Your place on a map's leaderboard: -1 while it's being looked up, 0 if you have no time on it, else your rank. Asking
+starts the look-up, but only for a map a query has returned: for any other map it stays -1 until a query returns the
+map and you ask again. A map is looked up once a session; a time set later doesn't change what this answers.
 --
 int rank = Workshop::MyRank(id);
 if (rank > 0)
@@ -3303,7 +3323,10 @@ Shows a search in the hub's own list, made the way the game makes its own search
 `"trending"` (over `days` days), `"new"`, `"oldest"`, `"title"`, `"updated"`, or Steam's `"played"`, `"subscribed"`,
 `"liked"` (searches of every map). `author` is a Steam id for one player's maps (`""`: anyone). `withTags` are Steam
 tags a map needs (all, or any one with `anyTag`); with `gameTags`, the tags picked in the hub's own filter panel apply
-too. False (with a warning in the log) if the hub isn't there.
+too. With an `author`, only `"new"`, `"oldest"`, `"title"`, `"updated"` and `"top"` sort (the game's builder refuses
+the others for one player's maps). False (with a warning in the log) for an unknown `sort`, a sort an author search
+can't take, when the hub's widgets aren't there (the play page hasn't been made yet; the hub needn't be on screen,
+see `Hub::Shown`, and with `show` false it isn't brought up), or when the game refuses to build the search.
 --
 if (search.Submitted())
     Hub::Search(search.text, "top");
@@ -3759,7 +3782,8 @@ if (Net::Status(request) == 0)
     Log::Warn(Net::Error(request));
 
 == Net::Forget
-Drops a request's result (finished ones are dropped by themselves after 5 minutes). Requires host 0.26.0.
+Drops a request's result. A finished result you don't forget stays until the first request started (by any plugin)
+5 minutes or more after it finished; it is dropped then. Requires host 0.26.0.
 --
 Net::Forget(request);
 
@@ -3839,7 +3863,8 @@ if (Json::Has(body, "entry.rank"))
     Log::Info("ranked");
 
 == Json::String
-The value at a path as text (numbers and true/false written out), or `fallback`. Requires host 0.26.0.
+The value at a path as text (numbers and true/false written out; a number to 15 significant digits, so `0.1` is
+`"0.1"`, or 17 when 15 don't give the same number back), or `fallback` (also for an object, an array or null). Requires host 0.26.0.
 --
 string name = Json::String(body, "entries.0.name", "?");
 

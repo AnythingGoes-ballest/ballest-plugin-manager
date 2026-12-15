@@ -5,6 +5,7 @@
 #include "widgets.hpp"
 
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <windows.h>
 
@@ -175,7 +176,14 @@ std::string SettingGet(unsigned i) { return settings::Get(i); }
 bool SettingIsDefault(unsigned i) { return settings::IsDefault(i); }
 // Changing another plugin's settings is for the plugin manager; a plugin changes its own by assigning the variable.
 // The plugin manager sets anyone's; a plugin its own (a settings panel of its own, as the ghost viewer's).
-bool MaySet(unsigned i) { return MayManage() || (i < settings::List().size() && settings::List()[i].plugin == plugins::Current()); }
+// The own-setting check comes first, so a plugin changing its own setting doesn't log a refusal; the warning is
+// written only when the change is refused.
+bool MaySet(unsigned i) {
+    if (i < settings::List().size() && settings::List()[i].plugin == plugins::Current()) return true;
+    if (plugins::CurrentIsEssential()) return true;
+    hostlog::Write("warn", plugins::CurrentId(), "only the plugin manager can change another plugin's settings");
+    return false;
+}
 bool SettingSet(unsigned i, const std::string& value) { return MaySet(i) && settings::Set(i, value); }
 void SettingReset(unsigned i) {
     if (MaySet(i)) settings::Reset(i);
@@ -215,7 +223,12 @@ void OpenUrl(const std::string& url) {
 // Puts a short line of text on the Windows clipboard (a code to share, say). Short and one line only, and logged: a
 // plugin can't swap something long (an address, a command) into what the player pastes elsewhere unnoticed.
 bool SetClipboard(const std::string& text) {
-    if (text.empty() || text.size() > 200 || text.find_first_of("\r\n") != std::string::npos) return false;
+    // The limit is 200 characters (code points), not bytes: every UTF-8 byte that doesn't continue a character
+    // starts one.
+    size_t characters = 0;
+    for (unsigned char c : text)
+        if ((c & 0xC0) != 0x80) ++characters;
+    if (text.empty() || characters > 200 || text.find_first_of("\r\n") != std::string::npos) return false;
     const std::wstring w = eng::Widen(text);
     if (!OpenClipboard(nullptr)) return false;
     bool ok = false;
@@ -2465,10 +2478,12 @@ std::string JsonString(const std::string& text, const std::string& path, const s
     if (!v) return fallback;
     if (v->type == json::Value::String) return v->string;
     if (v->type == json::Value::Number) {
-        std::ostringstream ss;
-        ss.precision(17);
-        ss << v->number;
-        return ss.str();
+        // 15 significant digits write 0.1 as "0.1"; only a number they don't give back exactly gets all 17.
+        char text15[32], text17[32];
+        std::snprintf(text15, sizeof text15, "%.15g", v->number);
+        if (std::strtod(text15, nullptr) == v->number) return text15;
+        std::snprintf(text17, sizeof text17, "%.17g", v->number);
+        return text17;
     }
     if (v->type == json::Value::Bool) return v->boolean ? "true" : "false";
     return fallback;

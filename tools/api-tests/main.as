@@ -163,6 +163,14 @@ string LogLineSince(const string &in fragment)
 
 double Abs(double v) { return v < 0 ? -v : v; }
 
+string Repeat(const string &in text, int times)
+{
+    string repeated = "";
+    for (int i = 0; i < times; i++)
+        repeated += text;
+    return repeated;
+}
+
 string Near(double got, double want, const string &in what, double tolerance = 1e-6)
 {
     return Abs(got - want) <= tolerance ? PASS : what + ": got " + got + ", want " + want;
@@ -553,7 +561,11 @@ void RegisterCore()
         string oversized = "x";
         for (int i = 0; i < 22; i++)
             oversized += oversized;
+        // The first base64 letter holds the top 6 bits of the format byte (1, so "A"); "B" makes it 5, an unknown
+        // format, with everything after it unchanged.
+        string otherFormat = "B" + packed.substr(1);
         array<string> c = {Is(packed != "" && packed.findFirst("=") < 0, "Data::Pack returned invalid text"),
+                           Is(packed.substr(0, 1) == "A" && Data::Unpack(otherFormat) == "", "Data::Unpack accepted an unknown format byte"),
                            Is(Data::Unpack(packed) == value, "Data::Unpack did not restore the text"),
                            Is(Data::Unpack(packed + "AAAA") == "", "Data::Unpack accepted trailing data"),
                            Is(Data::Unpack(packed + "\0\0\0\0") == "", "Data::Unpack accepted trailing NULs"),
@@ -593,6 +605,7 @@ void RegisterCore()
                                Is(Together::TakeNotice() == "" || true, "Together::TakeNotice"),
                                Is(!Together::CodeAccepted(), "Together::CodeAccepted outside a lobby"),
                                Is(!Host::SetClipboard("") && !Host::SetClipboard("a\nb"),"Host::SetClipboard refuses empty and multi-line text"),
+                               Is(!Host::SetClipboard(Repeat("a", 201)), "Host::SetClipboard took 201 characters"),
                                Is(Together::NewSessionCode().length() == 8 && Together::NewSessionCode() != Together::NewSessionCode(), "Together::NewSessionCode")};
             Together::SetSessionCode("");
             Together::SetJoinCode("");
@@ -845,12 +858,25 @@ void RegisterCore()
                 return "Settings::Set: after it, the variable " + TestNumber + ", Get '" + Settings::Get(uint(n)) + "'";
             if (settingsChanged <= id1)
                 return "Settings::Set did not call OnSettingsChanged";
+            if (LogSince("only the plugin manager can"))
+                return "Settings::Set on own setting logged a refusal warning";
             Settings::Reset(uint(n));
             step = 2;
             return WAIT;
         }
         if (TestNumber != 3 || !Settings::IsDefault(uint(n)))
             return "Settings::Reset: after it, the variable " + TestNumber;
+        if (LogSince("only the plugin manager can"))
+            return "Settings::Reset on own setting logged a refusal warning";
+        // Only a whole, finite number is a value; one outside min/max (0..10 here) is clamped into it.
+        array<string> c = {Is(!Settings::Set(uint(n), "5x") && !Settings::Set(uint(n), "nan") && !Settings::Set(uint(n), "inf") && !Settings::Set(uint(n), ""),
+                              "Settings::Set took '5x', 'nan', 'inf' or '' as a number"),
+                           Is(TestNumber == 3, "Settings::Set of a refused value changed the variable to " + TestNumber),
+                           Is(Settings::Set(uint(n), "25") && TestNumber == 10, "Settings::Set of 25 not clamped to max 10: " + TestNumber),
+                           Is(Settings::Set(uint(n), "-4") && TestNumber == 0, "Settings::Set of -4 not clamped to min 0: " + TestNumber)};
+        Settings::Reset(uint(n));
+        if (All(c) != PASS)
+            return All(c);
         for (uint i = 0; i < Settings::Count(); i++)
             if (Settings::Plugin(i) != ME && Settings::Plugin(i) != "")
                 return Is(!Settings::Set(i, Settings::Get(i)), "Settings::Set on another plugin's setting was allowed");
@@ -872,7 +898,8 @@ void RegisterCore()
         array<string> c = {Is(Registry::Id(0) != "", "Registry::Id(0) empty"), Is(Registry::Name(0) != "", "Registry::Name(0) empty"),
                            Is(Registry::Description(0) != "", "Registry::Description(0) empty"), Is(Registry::Author(0) != "", "Registry::Author(0) empty"),
                            Is(Registry::Version(0).split(".").length() >= 2, "Registry::Version(0) '" + Registry::Version(0) + "'"),
-                           Is(Registry::Page(0).findFirst("https://") == 0, "Registry::Page(0) '" + Registry::Page(0) + "'"),
+                           Is(Registry::Page(0).findFirst("https://github.com/") == 0, "Registry::Page(0) '" + Registry::Page(0) + "'"),
+                           Is(Registry::Page(99999) == "", "Registry::Page past the end is not empty"),
                            Is(Registry::Icon(0) == "" || Registry::Icon(0).findFirst(".png") > 0, "Registry::Icon(0) '" + Registry::Icon(0) + "'"),
                            Is(Registry::HostVersion().split(".").length() == 3, "Registry::HostVersion '" + Registry::HostVersion() + "'"),
                            Is(!Registry::Listed(99999), "Registry::Listed past the end is true"),
@@ -1722,6 +1749,8 @@ void RegisterTracks()
         {
             if (Workshop::Find("", "no-such-sort") != -1)
                 return "Workshop::Find with an unknown sort didn't answer -1";
+            if (Workshop::Find("", "relevance") != -1)
+                return "Workshop::Find relevance without text didn't answer -1";
             array<string> with = {"beginner"}, none;
             id1 = Workshop::Find("", "top", 1, 7, with, none);
             array<string> without = {"beginner"};
@@ -1746,7 +1775,13 @@ void RegisterTracks()
         for (int i = 0; i < Workshop::Count(id2); i++)
             if (Workshop::Tags(Workshop::Id(id2, i)).findFirst("beginner") >= 0)
                 bad = "without beginner: '" + Workshop::Tags(Workshop::Id(id2, i)) + "'";
+        // The top maps have been played and subscribed to: Steam's statistics came back with the query.
+        bool played = false;
+        for (int i = 0; i < Workshop::Count(id1); i++)
+            if (Workshop::Plays(Workshop::Id(id1, i)) > 0 && Workshop::Subscribers(Workshop::Id(id1, i)) > 0)
+                played = true;
         array<string> c = {Is(Workshop::Count(id1) > 0, "Workshop::Find top with beginner: no maps"), Is(Workshop::Count(id2) > 0, "Workshop::Find trending: no maps"),
+                           Is(played, "Workshop::Find top: no map with Plays and Subscribers above 0"),
                            Is(Workshop::Count(id3) > 0, "Workshop::Find relevance 'sky': no maps"), Is(bad == "", "Workshop::Find tags " + bad)};
         Workshop::Forget(id1);
         Workshop::Forget(id2);
@@ -4070,7 +4105,11 @@ void RegisterLocalMapsNetSources()
         string q = Json::Quote('say "hi"\n');
         array<string> c = {Is(Json::Has(j, "a.b.1.c") && !Json::Has(j, "a.z"), "Json::Has"),
                            Is(Json::String(j, "a.b.1.c") == "x" && Json::String(j, "s") == "hi" && Json::String(j, "missing", "fb") == "fb", "Json::String"),
+                           Is(Json::String(j, "n") == "2.5" && Json::String(j, "a.b.0") == "10" && Json::String(j, "a.t") == "true" && Json::String('{"p":0.1}', "p") == "0.1",
+                              "Json::String of numbers and a bool: '" + Json::String(j, "n") + "' '" + Json::String(j, "a.b.0") + "' '" + Json::String(j, "a.t") + "' '" + Json::String('{"p":0.1}', "p") + "'"),
+                           Is(Json::String(j, "a", "fb") == "fb", "Json::String of an object did not give the fallback"),
                            Near(Json::Number(j, "n"), 2.5, "Json::Number"), Near(Json::Number(j, "a.b.0"), 10, "Json::Number (array item)"),
+                           Near(Json::Number(j, "s", 7), 7, "Json::Number of a string (fallback)"), Near(Json::Number(j, "missing", -1), -1, "Json::Number of a missing path (fallback)"),
                            Is(Json::Bool(j, "a.t") && Json::Bool(j, "x", true), "Json::Bool"),
                            Is(Json::Count(j, "a.b") == 2 && Json::Count(j, "a") == 2 && Json::Count(j, "n") == -1, "Json::Count"),
                            Is(q == '"say \\"hi\\"\\u000a"', "Json::Quote gave " + q),

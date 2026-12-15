@@ -198,6 +198,8 @@ bool HookViewportTick(eng::Obj client) {
 }
 
 DWORD WINAPI InitThread(LPVOID) {
+    // The host's clock (Host::Time) starts at its first reading: take it now, so it counts from the host's start.
+    game::Seconds();
     const std::wstring exe = ExePath();
     gGameDir = exe.substr(0, exe.find_last_of(L'\\'));
     hostlog::Open();
