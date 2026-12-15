@@ -2078,7 +2078,7 @@ if (data != "")
 A Mesh Curve piece's points in the world, from the curve it is built along:
 {"closed":bool,"points":[{"location":[x,y,z],"rotation":[pitch,yaw,roll],"arrive":[x,y,z],"leave":[x,y,z]}]},
 where arrive and leave are the tangents at the point. The first and last points are the curve's ends. "" for any other
-piece. Read only. Requires host 0.40.0.
+piece. Read only. Requires host 0.40.0 (host 0.40.0 itself gave points relative to the piece; world from 0.40.1).
 --
 string points = Editor::CurvePoints(piece);
 if (points != "")
@@ -2132,7 +2132,7 @@ Editor::EndUndoStep();
 
 == Editor::DuplicateSelection
 Copies the selected pieces in place, as one paste through the editor, and returns the copies, which are left
-selected. The player's own Ctrl+C copy is kept (host 0.40.0 and newer). Nothing while editing together as a joiner.
+selected. The player's own Ctrl+C copy is kept (host 0.40.1 and newer). Nothing while editing together as a joiner.
 --
 array<int>@ copies = Editor::DuplicateSelection();
 if (copies.length() == 0)
@@ -2224,7 +2224,7 @@ while (Editor::NextClick(piece, keys, wasSelected))
 == Editor::Pieces
 Every piece of the open map. Since Ballest 0.4.3 the editor keeps most pieces "dormant" (drawn without an actor of
 their own until they're edited), and a piece that is deselected goes dormant again; from host 0.40.0 the ones a plugin
-asks about are made ordinary pieces first, and an id stays with its piece through all that, so the list and every id
+asks about are made ordinary pieces first, and (from 0.40.1) an id stays with its piece through all that, so the list and every id
 in it work as before.
 --
 Log::Info(Editor::Pieces().length() + " pieces");
