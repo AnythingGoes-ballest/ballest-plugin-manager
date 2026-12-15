@@ -70,6 +70,7 @@ int gRunning = -1;                      // the plugin whose script is running, o
 std::string gCrashNext;                 // test hook: the plugin whose next callback faults on purpose
 std::set<std::string> gOff;             // plugins the player turned off: listed, not started (saved in off.txt)
 std::vector<std::pair<std::string, bool>> gToggles;     // asked for during plugin code, applied after it
+std::set<int> gStoppedToUndo;           // plugins stopped by an error whose changes to the game are still to be undone
 
 std::wstring OffFile() { return hostlog::DataDir() + L"\\off.txt"; }
 
@@ -181,17 +182,35 @@ void LineCallback(asIScriptContext* ctx, void*) {
 }
 
 // A stopped plugin's script never runs again this session, so nothing it put on screen would answer any more:
-// its windows and panels are hidden and its cursor request dropped, so nothing dead is left blocking clicks.
+// its windows and panels are hidden and its cursor request dropped, so nothing dead is left blocking clicks. What it
+// changed in the game through the host (the HUD hidden, a post-process filter, its editor and create page tabs) is
+// undone too, as when it is turned off, but at the end of the frame (UndoStopped): a plugin can be stopped in the middle
+// of a fault in host code, where more game calls are best not made.
 void Stop(Plugin& p, const std::string& why) {
     p.running = false;
     p.status = why;
     hostlog::Write("error", p.id, why);
     const int index = static_cast<int>(&p - gPlugins.data());
+    gStoppedToUndo.insert(index);
     ui::HideOwner(index);
     game::RequestCursor(index, false);
     together::PluginStopped(index);     // a session its plugin no longer runs ends (its windows are gone)
     editor::CloseStepOf(index);         // and an undo step it left open
     together::PluginMessagesStopped(p.id);
+}
+
+// The game changes of plugins stopped by an error, undone outside plugin code. Each of these is safe to repeat:
+// Release, when the plugin is later turned off or restarted, does them again and finds nothing left.
+void UndoStopped() {
+    const std::set<int> stopped = std::move(gStoppedToUndo);
+    gStoppedToUndo.clear();
+    for (const int index : stopped) {
+        if (index < 0 || index >= static_cast<int>(gPlugins.size()) || gPlugins[static_cast<size_t>(index)].running) continue;
+        hud::RemoveOwner(index);
+        postprocess::RemoveOwner(index);
+        editor::RemoveOwner(index);
+        createpage::RemoveOwner(index);
+    }
 }
 
 // Overruns a plugin is let off: a callback that runs out of time is cut short, and the plugin keeps running unless it
@@ -422,6 +441,7 @@ void Frame(float dt) {
         if (p.running && p.update) Run(p, p.update, &dt);
     }
     gInFrame = false;
+    UndoStopped();
     const auto toggles = std::move(gToggles);
     gToggles.clear();
     for (const auto& [id, on] : toggles) SetEnabled(id, on);
@@ -491,6 +511,7 @@ void Release(size_t i) {
         gInFrame = wasInFrame;
     }
     p.running = false;
+    gStoppedToUndo.erase(static_cast<int>(i));         // undone here, below (before a restart could add new changes)
     p.update = p.onSettingsChanged = p.onDisabled = nullptr;
     settings::Forget(static_cast<int>(i));             // before the module (the variables) goes
     if (p.ctx) p.ctx->Release();

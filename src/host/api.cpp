@@ -722,7 +722,11 @@ bool EditorScreenPosition(int id, float& x, float& y) {
 float InputWheel() { return static_cast<float>(game::MouseWheel()); }
 bool InputMousePosition(float& x, float& y) {
     double mx = 0, my = 0;
-    const bool ok = game::MousePosition(&mx, &my);
+    bool ok = game::MousePosition(&mx, &my);
+    // Off the left or top edge, or past the right or bottom edge of the game's screen (UI::ScreenSize, the same units),
+    // isn't over the game.
+    if (ok && (mx < 0 || my < 0)) ok = false;
+    if (double w = 0, h = 0; ok && game::ScreenSize(&w, &h) && (mx >= w || my >= h)) ok = false;
     x = static_cast<float>(mx);
     y = static_cast<float>(my);
     return ok;
@@ -1069,7 +1073,12 @@ std::string KeyName(int key) {
         if (code == key) return name;
     return key ? "Key" + std::to_string(key) : "";
 }
-int AnyKeyPressed() { return ui::Typing() || InputTaken() ? 0 : input::AnyPressed(); }
+// As Pressed: while the player types in a plugin's text box only Escape reads, so it can still close a menu.
+int AnyKeyPressed() {
+    if (InputTaken()) return 0;
+    if (ui::Typing()) return input::Pressed(kEscape) ? kEscape : 0;
+    return input::AnyPressed();
+}
 
 void RegisterInput() {
     e->SetDefaultNamespace("Input");
@@ -1152,12 +1161,14 @@ std::string HudName(const std::string& key) { const auto* el = HudFind(key); ret
 std::string HudLabel(const std::string& key) { const auto* el = HudFind(key); return el ? el->label : ""; }
 bool HudShown(const std::string& key) { const auto* el = HudFind(key); return el && el->shown; }
 bool HudParentShown(const std::string& key) { const auto* el = HudFind(key); return el && el->parentShown; }
-void HudSetLayout(const std::string& key, double x, double y, double scale, int mode) { hud::SetLayout(key, x, y, scale, mode); }
+void HudSetLayout(const std::string& key, double x, double y, double scale, int mode) {
+    hud::SetLayout(key, x, y, scale, mode, plugins::Current());
+}
 void HudClearLayout(const std::string& key) { hud::ClearLayout(key); }
-void HudSetEditing(bool on) { hud::SetEditing(on); }
-void HudSetBlink(const std::string& key) { hud::SetBlink(key); }
+void HudSetEditing(bool on) { hud::SetEditing(on, plugins::Current()); }
+void HudSetBlink(const std::string& key) { hud::SetBlink(key, plugins::Current()); }
 bool HudSetPartColor(const std::string& key, const std::string& part, float r, float g, float b, float a) {
-    return hud::SetPartColor(key, part, r, g, b, a);
+    return hud::SetPartColor(key, part, r, g, b, a, plugins::Current());
 }
 void HudResetPartColor(const std::string& key, const std::string& part) { hud::ResetPartColor(key, part); }
 
