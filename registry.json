@@ -1269,11 +1269,11 @@
     }
   ],
   "host": {
-    "version": "0.39.0",
+    "version": "0.40.0",
     "repo": "AnythingGoes-ballest/ballest-plugin-manager",
-    "commit": "80cdef71191f92e40295521f008462d93eb3c5ad",
-    "dll": "https://github.com/AnythingGoes-ballest/ballest-plugin-manager/releases/download/v0.39.0/version.dll",
-    "dll_sha256": "c5c2f72b144ec9a9f720930ca29e21d4b5c1cb254a3044dd52525c68d1943ef1",
+    "commit": "cbcfed41713001133a8915e457b3ba3a497dc7c6",
+    "dll": "https://github.com/AnythingGoes-ballest/ballest-plugin-manager/releases/download/v0.40.0/version.dll",
+    "dll_sha256": "da28907426fc9c48bc799b738f4106a741ed0643a64be1e83f61cabfcfa09158",
     "files": {
       "plugins/hello-world/info.toml": "5300e78277bc1e92d4d1626ce17ed15e938f37e692b2271b58c3c9c30b79be40",
       "plugins/hello-world/main.as": "24f510821cb3ea7825bfef6363d92e12fd493b9977038beb9e6c297a692fb23b",
