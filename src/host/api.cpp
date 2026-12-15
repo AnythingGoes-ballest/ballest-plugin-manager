@@ -653,9 +653,12 @@ std::string EditorGreyTexture(const std::string& path, bool bumps) {
     plugins::GameWork work;
     return editor::GreyTexture(path, bumps);
 }
+// The game instance keeps the last map's name after the editor closes: outside the editor, "" as documented.
+std::string EditorMapName() { return editor::Open() ? editor::MapName() : ""; }
 CScriptArray* EditorPaletteMaterials() {
     plugins::GameWork work;
-    const std::vector<std::string> lines = editor::PaletteMaterials();
+    // Empty outside the editor, as documented: the library asset can stay loaded after the editor closes.
+    const std::vector<std::string> lines = editor::Open() ? editor::PaletteMaterials() : std::vector<std::string>{};
     CScriptArray* array = CScriptArray::Create(e->GetTypeInfoByDecl("array<string>"), static_cast<asUINT>(lines.size()));
     for (size_t i = 0; i < lines.size(); ++i) *static_cast<std::string*>(array->At(static_cast<asUINT>(i))) = lines[i];
     return array;
@@ -1282,7 +1285,7 @@ void RegisterEditor() {
     Global("bool NextClick(int &out, int &out, bool &out)", asFUNCTION(EditorNextClick));
     Global("array<int>@ Pieces()", asFUNCTION(EditorPieces));
     Global("string PieceClass(int)", asFUNCTION(editor::PieceClass));
-    Global("string MapName()", asFUNCTION(editor::MapName));
+    Global("string MapName()", asFUNCTION(EditorMapName));
     Global("bool Typing()", asFUNCTION(EditorTyping));
     Global("int AddToolbarChoice(const string &in, const array<string>@, int = 0)", asFUNCTION(EditorAddToolbarChoice));
     Global("int ToolbarChoice(int)", asFUNCTION(editor::ToolbarChoiceSelected));
@@ -2715,7 +2718,8 @@ void RegisterCampaigns() {
 // --- Prefabs ---------------------------------------------------------------------------------------------------------
 CScriptArray* PrefabsList() { return StringArrayOf(prefabs::List()); }
 std::string PrefabsWrite(const std::string& name, const std::string& text) {
-    if (together::IsClient()) return "";        // the map's pieces are the host's while editing together
+    if (together::IsClient())                   // the map's pieces are the host's while editing together
+        return "only the host can write prefabs while editing together";
     return prefabs::Write(name, text);
 }
 bool PrefabsSave(const std::string& name, bool overwrite, std::string& reply) {
@@ -2737,7 +2741,8 @@ CScriptArray* PrefabsSpawn(const std::string& name, std::string& reply) {
 bool PrefabsDelete(const std::string& name, std::string& reply) {
     const prefabs::Reply r = prefabs::Delete(name);
     reply = r.text;
-    return r.ran && prefabs::Read(name).empty();
+    // Gone means no file at all: Read is also "" for an empty or oversized file that is still there.
+    return r.ran && !prefabs::Exists(name);
 }
 
 void RegisterPrefabs() {

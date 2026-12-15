@@ -105,6 +105,12 @@ std::string Read(const std::string& name) {
     return text;
 }
 
+bool Exists(const std::string& name) {
+    if (!ValidName(name) || Folder().empty()) return false;
+    const DWORD attributes = GetFileAttributesW(PathOf(name).c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
 std::string Write(const std::string& name, const std::string& text) {
     if (!ValidName(name)) return "not a prefab name (1 to 64 letters, digits, _ and -)";
     if (text.size() > kMaxBytes) return "over 4 MB";
