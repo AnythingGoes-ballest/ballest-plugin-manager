@@ -348,7 +348,7 @@ bool Scale(int owner, int id, double scale) {
 bool Effect(const std::string& system, double x, double y, double z, double scale, double nx, double ny, double nz) {
     Obj asset = system.empty() ? nullptr : cosmetics::LoadAsset(eng::Widen(system));
     Obj controller = game::PlayerController();
-    if (!asset || !controller) return false;
+    if (!asset || !controller || !eng::IsA(asset, eng::FindClass("NiagaraSystem"))) return false;   // (only an effect)
     // Up along the normal: pitch and roll from it (yaw left as it is). An actor's up at yaw 0 is
     // (-cos roll sin pitch, sin roll, cos roll cos pitch) (measured: the spawned effect's up for 1,0,0 / 0,1,0 / 1,0,1).
     const double len = std::sqrt(nx * nx + ny * ny + nz * nz);
@@ -479,7 +479,7 @@ bool Sound(const std::string& sound, double volume, double pitch) {
     if (EndsWith(sound, ".wav")) return PlayWav(sound, volume, pitch);
     Obj asset = sound.empty() ? nullptr : cosmetics::LoadAsset(eng::Widen(sound));
     Obj controller = game::PlayerController();
-    if (!asset || !controller) return false;
+    if (!asset || !controller || !eng::IsA(asset, eng::FindClass("SoundBase"))) return false;      // (only a sound)
     Obj statics = eng::FindCdo("GameplayStatics");
     eng::Params p(eng::FunctionOn(statics, "PlaySound2D"));
     p.Set("WorldContextObject", controller);
@@ -501,7 +501,7 @@ bool UiSound(const std::string& sound, double volume, double pitch, double start
         }
     }
     Obj controller = game::PlayerController();
-    if (!asset || !controller) return false;
+    if (!asset || !controller || !eng::IsA(asset, eng::FindClass("SoundBase"))) return false;      // (only a sound)
     // (not again within 60 ms: a hover flickering on and off every frame queued dozens that all burst out at once)
     static std::map<std::string, double> lastAt;
     double& last = lastAt[sound];

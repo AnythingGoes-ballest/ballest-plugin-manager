@@ -415,8 +415,8 @@ bool SetPartColor(const std::string& key, const std::string& part, float r, floa
         it = gTints.end() - 1;
     }
     it->owner = owner;
+    // (set every time, the same colour too: the game may have painted the part over since, e.g. a key lit while pressed)
     const float want[4] = {r, g, b, a};
-    if (std::memcmp(it->applied, want, sizeof want) == 0) return true;
     std::memcpy(it->applied, want, sizeof want);
     if (it->type == 0) BorderTint(p, want, nullptr);
     else if (it->type == 1) eng::Call(p, "SetColorAndOpacity", ui::Color{r, g, b, a});
@@ -424,18 +424,19 @@ bool SetPartColor(const std::string& key, const std::string& part, float r, floa
     return true;
 }
 
+// Every tint of that part: the game may have built the widget again since it was tinted (the old one's entry is
+// dropped, the live one's colour given back).
 void ResetPartColor(const std::string& key, const std::string& part) {
-    for (auto it = gTints.begin(); it != gTints.end(); ++it) {
-        if (it->key != key || it->part != part) continue;
-        if (Obj p = eng::Get(it->widget)) {
-            const ui::Color c{it->original[0], it->original[1], it->original[2], it->original[3]};
-            if (it->type == 0) BorderTint(p, it->original, nullptr);
-            else if (it->type == 1) eng::Call(p, "SetColorAndOpacity", c);
+    std::erase_if(gTints, [&](const Tint& t) {
+        if (t.key != key || t.part != part) return false;
+        if (Obj p = eng::Get(t.widget)) {
+            const ui::Color c{t.original[0], t.original[1], t.original[2], t.original[3]};
+            if (t.type == 0) BorderTint(p, t.original, nullptr);
+            else if (t.type == 1) eng::Call(p, "SetColorAndOpacity", c);
             else w::SetTextColor(p, c);
         }
-        gTints.erase(it);
-        return;
-    }
+        return true;
+    });
 }
 
 namespace {

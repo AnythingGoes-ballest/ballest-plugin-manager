@@ -58,7 +58,7 @@ the **>_** button (the console) at the top right. You'll find:
 [info] [race-clock] race clock loaded
 ```
 
-The console shows the last 400 lines of the log and updates as new lines arrive. If your plugin has a mistake, the
+The console shows the newest 1000 lines of the log (400 in the Classic theme) and updates as new lines arrive. If your plugin has a mistake, the
 compiler's message appears here too, with the file and line.
 
 !!! tip

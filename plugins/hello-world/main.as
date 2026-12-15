@@ -1,5 +1,5 @@
 // The smallest plugin: logs once when loaded, then a message every so often. Its two settings show how a plugin
-// gets a settings page (footer plugins > open > installed > Hello World > settings).
+// gets a settings page (footer plugins > the cog on Hello World's row, or the cog at the top > PLUGIN SETTINGS).
 
 [Setting name="Message" description="What it writes to the log"]
 string Message = "still here";

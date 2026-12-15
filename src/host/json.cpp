@@ -1,5 +1,6 @@
 #include "json.hpp"
 
+#include <cctype>
 #include <cstdlib>
 
 namespace json {
@@ -44,6 +45,8 @@ struct Reader {
 
     bool Hex4(unsigned& code) {
         if (i + 4 > s.size()) return Fail("short \\u escape");
+        for (size_t k = i; k < i + 4; ++k)
+            if (!std::isxdigit(static_cast<unsigned char>(s[k]))) return Fail("bad \\u escape");
         code = static_cast<unsigned>(std::strtoul(s.substr(i, 4).c_str(), nullptr, 16));
         i += 4;
         return true;
@@ -73,6 +76,7 @@ struct Reader {
                         i += 2;
                         unsigned low = 0;
                         if (!Hex4(low)) return false;
+                        if (low < 0xDC00 || low > 0xDFFF) return Fail("a high surrogate without its low half");
                         code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
                     }
                     Utf8(out, code);
@@ -134,11 +138,24 @@ struct Reader {
         if (c == 't') return v.type = json::Value::Bool, v.boolean = true, Literal("true");
         if (c == 'f') return v.type = json::Value::Bool, v.boolean = false, Literal("false");
         if (c == 'n') return v.type = json::Value::Null, Literal("null");
-        char* end = nullptr;
-        v.number = std::strtod(s.c_str() + i, &end);
-        if (end == s.c_str() + i) return Fail("unexpected character");
+        // a JSON number only: -?digits[.digits][(e|E)[+-]digits] (strtod would also take inf, nan, hex and a leading +)
+        size_t k = i;
+        const auto digits = [&] {
+            const size_t from = k;
+            while (k < s.size() && std::isdigit(static_cast<unsigned char>(s[k]))) ++k;
+            return k > from;
+        };
+        if (k < s.size() && s[k] == '-') ++k;
+        if (!digits()) return Fail("unexpected character");
+        if (k < s.size() && s[k] == '.' && (++k, !digits())) return Fail("bad number");
+        if (k < s.size() && (s[k] == 'e' || s[k] == 'E')) {
+            ++k;
+            if (k < s.size() && (s[k] == '+' || s[k] == '-')) ++k;
+            if (!digits()) return Fail("bad number");
+        }
+        v.number = std::strtod(s.substr(i, k - i).c_str(), nullptr);
         v.type = json::Value::Number;
-        i = static_cast<size_t>(end - s.c_str());
+        i = k;
         return true;
     }
 };

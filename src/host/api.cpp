@@ -4,6 +4,7 @@
 #include "api.hpp"
 #include "widgets.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -73,9 +74,18 @@ void Method(const char* type, const char* decl, const asSFuncPtr& fn) {
 }
 
 // --- Log, Host -------------------------------------------------------------------------------------------------
-void LogInfo(const std::string& m) { hostlog::Write("info", plugins::CurrentId(), m); }
-void LogWarn(const std::string& m) { hostlog::Write("warn", plugins::CurrentId(), m); }
-void LogError(const std::string& m) { hostlog::Write("error", plugins::CurrentId(), m); }
+// A plugin's message is one line of the log: its line breaks become spaces (a message can't write lines that look like
+// the host's or another plugin's), and it is cut at kMaxLogMessage characters.
+constexpr size_t kMaxLogMessage = 4000;
+std::string OneLine(const std::string& m) {
+    std::string out = m.size() > kMaxLogMessage ? m.substr(0, kMaxLogMessage) + "..." : m;
+    for (char& c : out)
+        if (c == '\r' || c == '\n') c = ' ';
+    return out;
+}
+void LogInfo(const std::string& m) { hostlog::Write("info", plugins::CurrentId(), OneLine(m)); }
+void LogWarn(const std::string& m) { hostlog::Write("warn", plugins::CurrentId(), OneLine(m)); }
+void LogError(const std::string& m) { hostlog::Write("error", plugins::CurrentId(), OneLine(m)); }
 unsigned LogLineCount() { return static_cast<unsigned>(hostlog::LineCount()); }
 std::string LogLine(unsigned i) { return hostlog::Line(i); }
 std::string HostVersion() { return plugins::kHostVersion; }
@@ -172,7 +182,13 @@ std::string SettingKind(unsigned i) {
     }
     return "";
 }
-std::string SettingGet(unsigned i) { return settings::Get(i); }
+// A hidden setting is a plugin's own saved data (it lives beside its Storage): only the plugin itself and the plugin
+// manager read it.
+std::string SettingGet(unsigned i) {
+    const auto& list = settings::List();
+    if (i < list.size() && list[i].hidden && list[i].plugin != plugins::Current() && !plugins::CurrentIsEssential()) return "";
+    return settings::Get(i);
+}
 bool SettingIsDefault(unsigned i) { return settings::IsDefault(i); }
 // Changing another plugin's settings is for the plugin manager; a plugin changes its own by assigning the variable.
 // The plugin manager sets anyone's; a plugin its own (a settings panel of its own, as the ghost viewer's).
@@ -230,6 +246,9 @@ bool SetClipboard(const std::string& text) {
         if ((c & 0xC0) != 0x80) ++characters;
     if (text.empty() || characters > 200 || text.find_first_of("\r\n") != std::string::npos) return false;
     const std::wstring w = eng::Widen(text);
+    // one line: no control characters and none of Unicode's other line breaks (NEL, line and paragraph separators)
+    if (std::any_of(w.begin(), w.end(), [](wchar_t c) { return c < 0x20 || c == 0x7F || c == 0x85 || c == 0x2028 || c == 0x2029; }))
+        return false;
     if (!OpenClipboard(nullptr)) return false;
     bool ok = false;
     if (EmptyClipboard()) {
@@ -283,22 +302,33 @@ bool UiScreenSize(float& width, float& height) {
 // --- UI: windows ---------------------------------------------------------------------------------------------------
 ui::Window* NewWindow() { return ui::MakeWindow(plugins::Current()); }
 void WinAnchor(ui::Window* w, float x, float y) {
+    if (w->anchorX == x && w->anchorY == y) return;
     w->anchorX = x;
     w->anchorY = y;
     w->layoutDirty = true;
 }
 void WinPivot(ui::Window* w, float x, float y) {
+    if (w->pivotX == x && w->pivotY == y) return;
     w->pivotX = x;
     w->pivotY = y;
     w->layoutDirty = true;
 }
 void WinOffset(ui::Window* w, float x, float y) {
+    if (w->offsetX == x && w->offsetY == y) return;
     w->offsetX = x;
     w->offsetY = y;
+    if (w->defaultKept) {               // (a movable window placed again: the place ResetPositions goes back to)
+        w->defaultOffsetX = x;
+        w->defaultOffsetY = y;
+    }
     w->layoutDirty = true;
 }
 void DropdownStyle(ui::Widget* w, float br, float bg, float bb, float ba, float hr, float hg, float hb, float tr, float tg, float tb,
                    float sr, float sg, float sb) {
+    const auto same = [](const auto& c, float r, float g, float b, float a) { return c.r == r && c.g == g && c.b == b && c.a == a; };
+    if (w->styled && w->colorSet && same(w->background, br, bg, bb, ba) && same(w->hoverBackground, hr, hg, hb, ba) &&
+        same(w->color, tr, tg, tb, 1) && same(w->selectedColor, sr, sg, sb, 1))
+        return;
     w->styled = true;
     w->background = {br, bg, bb, ba};
     w->hoverBackground = {hr, hg, hb, ba};
@@ -308,19 +338,23 @@ void DropdownStyle(ui::Widget* w, float br, float bg, float bb, float ba, float 
     if (w->window) w->window->layoutDirty = true;          // (a dropdown's styles are read when it is built)
 }
 void ButtonSize(ui::Widget* w, float width, float height) {
+    if (w->iconW == width && w->iconH == height) return;
     w->iconW = width;
     w->iconH = height;
     if (w->window) w->window->layoutDirty = true;
 }
 void ButtonIconFill(ui::Widget* w, bool on) {
+    if (w->iconFill == on) return;
     w->iconFill = on;
     if (w->window) w->window->layoutDirty = true;
 }
 void ButtonIconInset(ui::Widget* w, float inset) {
+    if (w->iconInset == (inset < 0 ? 0 : inset)) return;
     w->iconInset = inset < 0 ? 0 : inset;
     if (w->window) w->window->layoutDirty = true;
 }
 void ButtonCornerRadius(ui::Widget* w, float radius) {
+    if (w->buttonRadius == (radius < 0 ? 0 : radius)) return;
     w->buttonRadius = radius < 0 ? 0 : radius;
     if (w->window) w->window->layoutDirty = true;          // (its style brushes are set when it is built)
 }
@@ -330,6 +364,7 @@ void ButtonTextColor(ui::Widget* w, float r, float g, float b, float a) {
     w->colorDirty = true;
 }
 void WinFont(ui::Window* w, const std::string& font, const std::string& typeface) {
+    if (w->font == font && w->typeface == typeface) return;
     w->font = font;
     w->typeface = typeface;
     w->layoutDirty = true;                                  // (fonts are given when the widgets are built)
@@ -357,13 +392,14 @@ void WinCornerRadius(ui::Window* w, float radius) {
 }
 // SetPadding, SetRowGap and SetGapBefore: any negative value puts the host's default back.
 void WinPadding(ui::Window* w, float x, float y) {
-    const float px = x < 0 || y < 0 ? -1 : x, py = x < 0 || y < 0 ? -1 : y;
+    const float px = x < 0 ? -1 : x, py = y < 0 ? -1 : y;          // (each axis on its own)
     if (w->paddingX == px && w->paddingY == py) return;
     w->paddingX = px;
     w->paddingY = py;
     w->layoutDirty = true;
 }
 void WinRowGap(ui::Window* w, float gap) {
+    if (w->rowGap == (gap < 0 ? -1 : gap)) return;
     w->rowGap = gap < 0 ? -1 : gap;
     w->layoutDirty = true;
 }
@@ -427,11 +463,13 @@ ui::Widget* WinTextArea(ui::Window* w, float width, float height, float size) {
 }
 int WinStartView(ui::Window* w) { return ui::StartView(w); }
 void WinSetZOrder(ui::Window* w, int z) {
+    if (w->zOrder == z) return;
     w->zOrder = z;
     w->layoutDirty = true;
 }
 int WinGetZOrder(ui::Window* w) { return w->zOrder; }
 void WinBlocksClicks(ui::Window* w, bool block) {
+    if (w->blocksClicks == block) return;
     w->blocksClicks = block;
     w->layoutDirty = true;
 }
@@ -457,22 +495,27 @@ void SetTextSize(ui::Widget* w, float size) {
 }
 float GetTextSize(ui::Widget* w) { return w->size; }
 void SetTextWidth(ui::Widget* w, float width) {
+    if (w->textWidth == width) return;
     w->textWidth = width;
     w->window->layoutDirty = true;
 }
 void SetTextWrap(ui::Widget* w, bool wrap) {
+    if (w->wrap == wrap) return;
     w->wrap = wrap;
     w->window->layoutDirty = true;
 }
 void SetTextFill(ui::Widget* w, bool fill) {
+    if (w->fill == fill) return;
     w->fill = fill;
     w->window->layoutDirty = true;
 }
 void SetWidgetGapBefore(ui::Widget* w, float gap) {
+    if (w->gapBefore == (gap < 0 ? -1 : gap)) return;
     w->gapBefore = gap < 0 ? -1 : gap;
     w->window->layoutDirty = true;
 }
 void SetTextAlign(ui::Widget* w, int align) {
+    if (w->justify == static_cast<uint8_t>(align < 0 ? 0 : align > 2 ? 2 : align)) return;
     w->justify = static_cast<uint8_t>(align < 0 ? 0 : align > 2 ? 2 : align);
     w->window->layoutDirty = true;
 }
@@ -544,11 +587,13 @@ void WinSetCardStyle(ui::Window* w, int card, float r, float g, float b, float a
     ui::SetCardStyle(w, card, {r, g, b, a}, padX, padY);
 }
 void ButtonTooltip(ui::Widget* w, const std::string& text) {
+    if (w->tooltip == text) return;
     w->tooltip = text;
     w->window->layoutDirty = true;
 }
 void WinEndCard(ui::Window* w) { ui::EndCard(w); }
 void WinCardBackground(ui::Window* w, float r, float g, float b, float a) {
+    if (w->cardBackground.r == r && w->cardBackground.g == g && w->cardBackground.b == b && w->cardBackground.a == a) return;
     w->cardBackground = {r, g, b, a};
     w->layoutDirty = true;
 }
@@ -2433,7 +2478,7 @@ int NetStatus(int id) { return pluginnet::Status(plugins::Current(), id); }
 std::string NetBody(int id) { return pluginnet::Body(plugins::Current(), id); }
 std::string NetError(int id) { return pluginnet::Error(plugins::Current(), id); }
 void NetForget(int id) { pluginnet::Forget(plugins::Current(), id); }
-std::string NetRefusal() { return pluginnet::LastRefusal(); }
+std::string NetRefusal() { return pluginnet::LastRefusal(plugins::Current()); }
 CScriptArray* NetDomains() { return StringArrayOf(plugins::CurrentNetDomains()); }
 
 std::string SteamOwnId() {
@@ -2831,7 +2876,7 @@ bool TogetherFoundFriend(int i) { return FoundAt(i) && FoundAt(i)->friends; }
 // The plugin that last started a session (hosting, a lobby, a join): if it stops, its session goes with it.
 void TogetherUsedBy() { together::SetOwner(plugins::Current()); }
 void TogetherHostNext(bool on) {
-    TogetherUsedBy();
+    if (on) TogetherUsedBy();           // (disarming doesn't make the session another plugin's)
     together::ListenNextEditor(on);
 }
 void TogetherCreateLobby(int type, int most) {
@@ -2853,7 +2898,8 @@ CScriptArray* TogetherMemberIds() {
     return StringArrayOf(ids);
 }
 void TogetherLeave() {
-    if (together::IsServer() || together::IsClient() || together::JoinPending() || editor::Open()) together::Leave();
+    // (outside a session nothing: a solo editor and its unsaved work stay)
+    if (together::IsServer() || together::IsClient() || together::JoinPending()) together::Leave();
 }
 bool TogetherNewMap() {
     plugins::GameWork work;                 // the game's own work: not the plugin's time

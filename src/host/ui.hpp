@@ -174,6 +174,7 @@ struct Window {
     std::string storageOwner;                   // plugin id the position is saved under
     int ordinal = 0;
     float defaultOffsetX = 0, defaultOffsetY = 0;
+    bool defaultKept = false;            // the plugin's own place is kept (the first time the window became movable)
     bool dragging = false;
     double dragMouseX = 0, dragMouseY = 0, dragOffsetX = 0, dragOffsetY = 0;
     float screenWidth = 0, screenHeight = 0;    // fraction of the screen covered, centred; 0 = fit the content

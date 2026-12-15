@@ -27,7 +27,8 @@ why the time budget below exists.
 
 ## The time budget
 
-Each callback has a time budget, 50 milliseconds unless `timeout` in `info.toml` says otherwise. If a callback is
+Each callback has a time budget, 50 milliseconds unless `timeout` in `info.toml` says otherwise (at most 1000; a
+larger value is taken as 1000). If a callback is
 still running when it runs out, the host cuts it short there (the rest of that call doesn't run) and logs a warning.
 The plugin keeps running: a one-off hitch, such as the game loading something at the wrong moment, doesn't cost it
 the session. But a plugin that runs out of time a fourth time within a minute, or whose `Main` runs out, is
@@ -50,8 +51,9 @@ A normal `Update` takes well under a millisecond. To stay inside the budget:
 
 ## What a plugin can do
 
-A plugin can only do what the API offers. It can't read or write files, open network connections, or call into the
-game directly. The API covers:
+A plugin can only do what the API offers. It can't call into the game directly, and it reads and writes files only in
+its own folder and its cache (`Plugins::ReadFile`, `Net::SaveBody`, `Screen::Capture`). Network requests go only to the
+HTTPS hosts its `info.toml` lists (`[net] domains`). The API covers:
 
 - **[UI](reference/api/ui.md)**: footer buttons, panels, and windows built from the game's own widgets
 - **[Input](reference/api/input.md)**: keys, mouse buttons, the mouse wheel and controllers
@@ -64,7 +66,16 @@ game directly. The API covers:
   your own (see [Drawing in the world](guides/world.md))
 - **[Leaderboard](reference/api/leaderboard.md)**, **[Ghosts](reference/api/ghosts.md)** and
   **[Tracks](reference/api/tracks.md)**: a track's leaderboard and its runs, and opening tracks
-- **[Storage](reference/api/storage.md)**: saved text values, private to your plugin
+- **[Prefabs](reference/api/prefabs.md)**, **[Together](reference/api/together.md)** and
+  **[Campaigns](reference/api/campaigns.md)**: the editor's prefabs, editing a map together, and campaigns of maps
+- **[Runs](reference/api/runs.md)**, **[Workshop](reference/api/workshop.md)** and **[Hub](reference/api/hub.md)**:
+  the player's kept runs, workshop maps and the hub
+- **[PostProcess](reference/api/postprocess.md)** and **[Screen](reference/api/screen.md)**: a filter over the view,
+  and pictures of it
+- **[Net](reference/api/net.md)**, **[Json](reference/api/json.md)** and **[Steam](reference/api/steam.md)**: web
+  requests to your own declared hosts, reading and writing JSON, and the player's Steam identity
+- **[Storage](reference/api/storage.md)** and **[Settings](reference/api/settings.md)**: saved text values, private to
+  your plugin, and its settings
 - **[Log](reference/api/log.md)** and **[Host](reference/api/host.md)**: the log, a clock, opening GitHub pages, the
   game's window
 
@@ -85,9 +96,11 @@ import bool AddBall(const string &in, const string &in, const string &in, const 
   start; its status says `needs cosmetic-kit`.
 - Installing a plugin from the browser installs its dependencies first.
 - Removing or stopping a plugin also stops the plugins that depend on it.
-- An imported function runs as the plugin that offers it: its log lines, `Storage` and time budget are that plugin's.
-- Any global function can be imported; the offering plugin needs nothing special. Document the ones you mean others
-  to use.
+- An imported function runs as the plugin that offers it: its log lines and `Storage` are that plugin's. Its time
+  counts against the budget of the callback that called it.
+- Any global function of a plugin listed in `dependencies` can be imported; the offering plugin needs nothing special.
+  Document the ones you mean others to use. A plugin that imports from a plugin it doesn't list, or from the plugin
+  manager, doesn't start (host 0.40.2 and newer).
 
 ## UI handles live as long as the plugin
 

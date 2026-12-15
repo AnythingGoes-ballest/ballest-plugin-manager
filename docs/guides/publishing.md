@@ -50,8 +50,10 @@ Open an issue on the [plugin manager repo](https://github.com/AnythingGoes-balle
 with your repo and the tag. The maintainer reviews the code and adds it:
 
 ```
-python tools/registry.py add ../your-plugin-repo v0.1.0
+python tools/registry.py add ../your-plugin-repo v0.1.0 --repo you/your-plugin-repo
 ```
+
+(`--repo` names the GitHub repo players download from; it may be left out only for repos under AnythingGoes-ballest.)
 
 That records the tag's commit and every file's hash in `registry.json`. Once it's pushed, the plugin shows up in
 everyone's browser the next time the registry loads.
@@ -104,7 +106,7 @@ all the registry uses.
    since the last version and adds it the same way:
 
     ```
-    python tools/registry.py add ../your-plugin-repo v0.2.0
+    python tools/registry.py add ../your-plugin-repo v0.2.0 --repo you/your-plugin-repo
     ```
 
 Pushing new commits or a new tag doesn't reach players by itself: the registry keeps pointing at the reviewed commit

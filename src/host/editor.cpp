@@ -191,6 +191,7 @@ Obj Resolve(int id) {
         o = eng::Get(known->second.actor);
     } else {
         o = id >= 0 && id < 0x40000000 && id < eng::NumObjects() ? eng::ObjectAt(id) : nullptr;
+        if (o && !eng::IsA(o, eng::Get(actorClass))) return nullptr;    // not an actor: no piece's id
         if (o && IdOf(o) != id) o = nullptr;                            // that object is another piece's now
     }
     const std::vector<Obj> listed = AllActors();
@@ -208,11 +209,20 @@ Obj Resolve(int id) {
         if (o && eng::Get(p.actor) == o) return o;
     if (!byItem) return nullptr;
     // dormant: its actor made the way the list makes dormant pieces' (the game's own item refs; one made by hand
-    // came at the origin, measured)
+    // came at the origin, measured). A piece that wasn't found (deleted) isn't looked for again for a moment: a plugin
+    // asking about it every frame would make the whole list each time.
+    static std::map<int, ULONGLONG> missed;
+    const ULONGLONG now = GetTickCount64();
+    if (auto m = missed.find(id); m != missed.end() && now - m->second < 250) return nullptr;
     gForceMaterialize = true;
     PiecesChanged();
     for (Obj a : AllActors())
-        if (IdOf(a) == id) return a;
+        if (IdOf(a) == id) {
+            missed.erase(id);
+            return a;
+        }
+    std::erase_if(missed, [now](const auto& m) { return now - m.second >= 250; });
+    missed[id] = now;
     return nullptr;
 }
 
@@ -607,8 +617,9 @@ void EndSpawnBatch();
 }  // namespace
 void FlushHeldStep();
 
-// A step a plugin left open is closed right after the plugins' code in the same host frame (AfterPlugins), before the
-// game's next tick, so the player's own edits (and a Create Together joiner's) never join it.
+// A step a plugin left open is closed as soon as the callback that opened it returns (AfterCallback), so another plugin's
+// edits never join it, and again after the plugins' code in each host frame (AfterPlugins), before the game's next tick,
+// so the player's own edits (and a Create Together joiner's) never join it.
 void CloseOpenStep(const char* why) {
     if (gStepDepth == 0) return;
     static int told = 0;
@@ -622,6 +633,7 @@ void AfterPlugins() {
     const ULONGLONG now = GetTickCount64();
     std::erase_if(gJustPlaced, [&](const JustPlaced& p) { return !eng::Get(p.actor) || now - p.at > 5000; });
 }
+void AfterCallback() { CloseOpenStep("after the callback that began it returned"); }
 void CloseStepOf(int owner) {
     if (gStepDepth > 0 && gStepOwner == owner) CloseOpenStep("when the plugin stopped");
 }
@@ -1810,6 +1822,7 @@ bool NameSelectionGroup(const std::string& name) {
 bool GroupSelection(const std::string& name) {
     if (gStepDepth == 0) FlushHeldStep();   // (a painted step still held: closed before this writes the history)
     if (RefusedForJoiner("grouping from a plugin")) return false;
+    if (gNetworked) return false;           // groups are off for everyone while editing together (Together's hook)
     Obj handler = Handler();
     if (!Editing() || Selection().empty() || (!name.empty() && !ValidGroupName(name))) return false;
     HoldRefreshes(true);
@@ -2303,7 +2316,15 @@ std::vector<int> DuplicateSelection() {
     std::memset(slot, 0, static_cast<size_t>(copiedSize));
     eng::Call(handler, "CopySelection");
     const eng::FString none{L"", 1, 1};
+    // one step of the editor's undo history, as SpawnPieces makes (a bare Paste records nothing undoable: measured);
+    // inside a plugin undo step it is part of that step
+    static const eng::Params description = eng::MakeText("Duplicate");
+    size_t textSize = 0;
+    const uint8_t* text = description.Return(&textSize);
+    eng::Params begin(eng::FunctionOn(handler, "BeginHistory"));
+    const bool opened = gStepDepth == 0 && text && begin.Set("Description", text, textSize) && eng::Invoke(handler, begin);
     eng::Call(handler, "Paste", uint8_t{1}, uint8_t{1}, none);          // at the copied location, with properties
+    if (opened) eng::Call(handler, "EndHistory");
     std::memcpy(slot, saved.data(), saved.size());
     gPiecesStale = true;
     for (Obj a : AllActors())                                           // the paste leaves the copies selected
@@ -2373,7 +2394,9 @@ Obj gClickFunctions[kClickEventCount] = {};
 NativeFunction gClickOriginal = nullptr;
 bool gClickHookFailed = false;
 bool gWatchingClicks = true;            // off (test switch): every click is left entirely to the game
-std::deque<Click> gClicks;
+std::deque<std::pair<uint64_t, Click>> gClicks;    // the last clicks, numbered; each plugin reads them from its own place
+uint64_t gClickCount = 0;
+std::map<int, uint64_t> gClicksRead;                 // per plugin: the number of the last click it was given
 constexpr size_t kMaxClicks = 16;
 constexpr int kControlKey = 0x11, kAltKey = 0x12;
 
@@ -2631,7 +2654,7 @@ void ClickHooked(Obj context, uint8_t* frame, void* result) {
                   std::to_string(after.size()) + " selected (gizmo hovered before " + (gizmoBefore ? "yes" : "no") + ", after " +
                   (gizmoAfter ? "yes" : "no") + ")");
     if (gClicks.size() >= kMaxClicks) gClicks.pop_front();
-    gClicks.push_back(c);
+    gClicks.push_back({++gClickCount, c});
 }
 
 // The handler's SpawnActor is native (the SKG plugin's C++), with an entry of its own; its return value is the piece.
@@ -3380,11 +3403,17 @@ bool TabTapped(eng::Obj button) {
 }
 
 
+// Each plugin gets every click once, from where it last read (a click before it first asked counts too, as long as it is
+// among the last kMaxClicks).
 bool NextClick(Click* out) {
-    if (gClicks.empty()) return false;
-    *out = gClicks.front();
-    gClicks.pop_front();
-    return true;
+    uint64_t& read = gClicksRead[plugins::Current()];
+    for (const auto& [n, c] : gClicks)
+        if (n > read) {
+            read = n;
+            *out = c;
+            return true;
+        }
+    return false;
 }
 
 // --- pieces not drawn --------------------------------------------------------------------------------------------------
@@ -3618,12 +3647,18 @@ int AddToolbarChoice(int owner, const std::string& icon, const std::vector<std::
     return static_cast<int>(gChoices.size() - 1);
 }
 
+// A plugin reads and sets only its own choices.
 int ToolbarChoiceSelected(int choice) {
-    return choice >= 0 && choice < static_cast<int>(gChoices.size()) && !gChoices[choice].removed ? gChoices[choice].selected : -1;
+    return choice >= 0 && choice < static_cast<int>(gChoices.size()) && !gChoices[choice].removed &&
+                   gChoices[choice].owner == plugins::Current()
+               ? gChoices[choice].selected
+               : -1;
 }
 
 void SetToolbarChoiceSelected(int choice, int selected) {
-    if (choice < 0 || choice >= static_cast<int>(gChoices.size()) || gChoices[choice].removed) return;
+    if (choice < 0 || choice >= static_cast<int>(gChoices.size()) || gChoices[choice].removed ||
+        gChoices[choice].owner != plugins::Current())
+        return;
     ToolbarChoice& c = gChoices[choice];
     if (selected >= 0 && selected < static_cast<int>(c.options.size())) c.selected = selected;
 }
@@ -3676,6 +3711,7 @@ bool SetBudgetLimit(int owner, int limit) {
 }
 
 void RemoveOwner(int owner) {
+    gClicksRead.erase(owner);
     if (owner == gBudgetOwner) SetBudgetLimit(owner, 0);
     ShowAll(owner);
     for (auto& c : gChoices)

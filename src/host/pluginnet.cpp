@@ -37,7 +37,8 @@ std::mutex gLock;                                   // guards gResults (worker t
 std::map<int, std::shared_ptr<Result>> gResults;
 int gNextId = 1;
 std::map<int, std::deque<ULONGLONG>> gStarts;       // per owner: when its recent requests started (game thread)
-std::string gLastRefusal;
+std::map<int, std::string> gLastRefusal;         // per owner: why its last request was refused
+std::map<int, int> gInFlight;                      // per owner: requests still running (a forgotten one too)
 std::set<std::string> gLoggedAllow;
 
 std::string Lower(std::string s) {
@@ -96,8 +97,9 @@ bool BearerOk(const std::string& token) {
     });
 }
 
+int gRefusing = -1;                                 // the owner Start is refusing for
 int Refuse(const std::string& pluginId, const std::string& why) {
-    gLastRefusal = why;
+    gLastRefusal[gRefusing] = why;
     hostlog::Write("warn", pluginId, "Net: refused: " + why);
     return 0;
 }
@@ -140,6 +142,7 @@ std::string Utf8(const std::wstring& w) {
 
 int Start(int owner, const std::string& pluginId, const std::vector<std::string>& domains, const std::string& method, const std::string& url,
           const std::string& body, const std::string& contentType, const std::string& bearer, int timeoutMs) {
+    gRefusing = owner;
     if (owner < 0) return Refuse(pluginId, "not called from a plugin");
     if (method != "GET" && method != "POST" && method != "PUT" && method != "PATCH" && method != "DELETE")
         return Refuse(pluginId, "only GET, POST, PUT, PATCH and DELETE");
@@ -155,20 +158,18 @@ int Start(int owner, const std::string& pluginId, const std::vector<std::string>
     if (!bearer.empty() && !BearerOk(bearer)) return Refuse(pluginId, "the bearer token has characters a token can't have");
     std::lock_guard<std::mutex> hold(gLock);
     DropStale();
-    int inFlight = 0;
-    for (const auto& [id, r] : gResults)
-        if (r->owner == owner && !r->done) ++inFlight;
-    if (inFlight >= kMaxInFlight) {
-        gLastRefusal = "4 requests are already under way";
-        hostlog::Write("warn", pluginId, "Net: refused: " + gLastRefusal);
+    // (counted apart from the results: a request forgotten while it runs still runs)
+    if (gInFlight[owner] >= kMaxInFlight) {
+        gLastRefusal[owner] = "4 requests are already under way";
+        hostlog::Write("warn", pluginId, "Net: refused: " + gLastRefusal[owner]);
         return 0;
     }
     auto& starts = gStarts[owner];
     const ULONGLONG now = GetTickCount64();
     while (!starts.empty() && now - starts.front() > 60000) starts.pop_front();
     if (static_cast<int>(starts.size()) >= kMaxPerMinute) {
-        gLastRefusal = std::to_string(kMaxPerMinute) + " requests a minute at most";
-        hostlog::Write("warn", pluginId, "Net: refused: " + gLastRefusal);
+        gLastRefusal[owner] = std::to_string(kMaxPerMinute) + " requests a minute at most";
+        hostlog::Write("warn", pluginId, "Net: refused: " + gLastRefusal[owner]);
         return 0;
     }
     starts.push_back(now);
@@ -194,7 +195,8 @@ int Start(int owner, const std::string& pluginId, const std::vector<std::string>
     auto result = std::make_shared<Result>();
     result->owner = owner;
     gResults[id] = result;
-    std::thread([request, result] {
+    ++gInFlight[owner];
+    std::thread([request, result, owner] {
         int status = 0;
         std::string response, error;
         const bool ok = net::Send(request, status, response, error);
@@ -204,11 +206,16 @@ int Start(int owner, const std::string& pluginId, const std::vector<std::string>
         result->error = ok ? std::string() : error;
         result->done = true;
         result->doneAt = GetTickCount64();
+        --gInFlight[owner];
     }).detach();
     return id;
 }
 
-std::string LastRefusal() { return gLastRefusal; }
+std::string LastRefusal(int owner) {
+    std::lock_guard<std::mutex> hold(gLock);
+    auto it = gLastRefusal.find(owner);
+    return it == gLastRefusal.end() ? "" : it->second;
+}
 
 bool Done(int owner, int id) {
     auto r = Find(owner, id);
@@ -294,6 +301,7 @@ void RemoveOwner(int owner) {
         if (it->second->owner == owner) it = gResults.erase(it);
         else ++it;
     gStarts.erase(owner);
+    gLastRefusal.erase(owner);
 }
 
 }  // namespace pluginnet

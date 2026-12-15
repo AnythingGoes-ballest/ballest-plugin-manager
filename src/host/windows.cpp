@@ -433,7 +433,8 @@ void Build(Window& win) {
     if (win.cornerRadius > 0) w::RoundCorners(border, win.cornerRadius);     // as cards are
     eng::Call(border, "SetBrushColor", win.background);
     w::Margin padding = sized ? w::Margin{16, 16, 16, 16} : w::Margin{12, 8, 12, 8};
-    if (win.paddingX >= 0) padding = {win.paddingX, win.paddingY, win.paddingX, win.paddingY};
+    if (win.paddingX >= 0) padding.left = padding.right = win.paddingX;        // (each axis on its own: a negative keeps
+    if (win.paddingY >= 0) padding.top = padding.bottom = win.paddingY;        // the default)
 
     // With a sidebar: HorizontalBox > [SizeBox > sidebar VerticalBox, rows VerticalBox (fills)].
     Obj content = column, sidebar = nullptr;
@@ -951,6 +952,10 @@ int StartCard(Window* win, bool clickable) {
 
 void SetCardStyle(Window* win, int card, Color color, float padX, float padY) {
     if (card < 0 || static_cast<size_t>(card) >= win->cardColor.size()) return;
+    const Color& was = win->cardColor[static_cast<size_t>(card)];
+    if (was.r == color.r && was.g == color.g && was.b == color.b && was.a == color.a && win->cardPadX[static_cast<size_t>(card)] == padX &&
+        win->cardPadY[static_cast<size_t>(card)] == padY)
+        return;
     win->cardColor[static_cast<size_t>(card)] = color;
     win->cardPadX[static_cast<size_t>(card)] = padX;
     win->cardPadY[static_cast<size_t>(card)] = padY;
@@ -985,13 +990,17 @@ void SetMovable(Window* win, bool movable, const std::string& pluginId) {
             if (other.get() == win) break;
             if (other->owner == win->owner) ++win->ordinal;
         }
-        win->defaultOffsetX = win->offsetX;
-        win->defaultOffsetY = win->offsetY;
+        if (!win->defaultKept) {        // (made movable again: offset is the player's place by now, not the plugin's)
+            win->defaultOffsetX = win->offsetX;
+            win->defaultOffsetY = win->offsetY;
+            win->defaultKept = true;
+        }
         if (storage::Has(pluginId, PositionKey(*win, "x")) && storage::Has(pluginId, PositionKey(*win, "y"))) {
             win->offsetX = static_cast<float>(std::atof(storage::Get(pluginId, PositionKey(*win, "x"), "0").c_str()));
             win->offsetY = static_cast<float>(std::atof(storage::Get(pluginId, PositionKey(*win, "y"), "0").c_str()));
         }
     }
+    if (win->movable == movable) return;
     win->movable = movable;
     win->layoutDirty = true;
 }
@@ -1101,6 +1110,9 @@ void Frame() {
             if (game::PlayerController()) Build(win);
         }
         Obj border = eng::Get(win.border);
+        // Not shown (hidden, or not built): nothing in it is under the mouse, has the keyboard or is being dragged.
+        if (!border || !win.visible)
+            for (auto& item : win.items) item->hovered = item->focused = item->dragging = item->wasPressed = false;
         if (!border) continue;
         if (win.visible != win.shownVisible) {
             w::SetVisibility(border, win.visible ? w::kSelfHitTestInvisible : w::kCollapsed);

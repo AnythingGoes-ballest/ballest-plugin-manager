@@ -502,6 +502,9 @@ void Frame(float dt) {
         gLength = -1;
         if (gGroup.prepared && gGroup.generation != game::Generation()) ClearGroup(false);
     }
+    // A plugin's ghosts replace the race's own ghost session (its local player too): a run raced while they are loaded
+    // never reaches a leaderboard.
+    if (gGroup.prepared) race::TaintRun("a plugin's ghosts replaced the race's");
     if (!game::PlayerController()) return;
 
     // The game's label canvas refreshes names from its own records. Keep the names supplied for this group on the

@@ -34,6 +34,7 @@ void Frame();                           // after game::Frame
 void PiecesChanged();                   // something outside the host's own calls changed the pieces (a console command)
 void BeforeHistoryWrite();              // before a console command writes the editor's history: a held plugin step closed
 void AfterPlugins();                    // after plugins::Frame: a plugin's undo step left open is closed
+void AfterCallback();                   // a plugin callback returned: an undo step it left open is closed
 void CloseStepOf(int owner);            // a plugin stopped or unloaded: its open undo step is closed
 bool Open();                            // the track editor is running
 

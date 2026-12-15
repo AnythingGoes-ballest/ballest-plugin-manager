@@ -845,9 +845,12 @@ static int InstallLocalMapTo(const std::wstring& source, const std::wstring& fil
         gOpenState = "error: the plugin's map file isn't there";
         return -1;
     }
-    if (GetFileAttributesExW(target.c_str(), GetFileExInfoStandard, &to) &&
-        CompareFileTime(&from.ftLastWriteTime, &to.ftLastWriteTime) <= 0)
-        return 0;
+    const bool there = GetFileAttributesExW(target.c_str(), GetFileExInfoStandard, &to);
+    if (there && CompareFileTime(&from.ftLastWriteTime, &to.ftLastWriteTime) <= 0) return 0;
+    if (const long long theirs = there ? PublishedIdOf(target) : 0; theirs > 0 || theirs == -2) {      // a map of the player's that was published (or can't be read): never
+        gOpenState = "error: the player has a published map by that name; it isn't written over";
+        return -1;
+    }
     CreateDirectoryW(eng::Widen(dir).c_str(), nullptr);
     if (!CopyFileW(source.c_str(), target.c_str(), FALSE)) {          // (keeps the plugin copy's time: no repeat)
         gOpenState = "error: copying into the maps folder failed (" + std::to_string(GetLastError()) + ")";

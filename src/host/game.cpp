@@ -277,6 +277,9 @@ bool FitsWorkArea(HWND w) {
 
 void SetMaximizeAtStart(const std::string& pluginId, int mode) {
     auto entries = ReadAtStart();
+    // nothing to write when it is already so (a plugin may call this every frame)
+    const auto mine = std::find_if(entries.begin(), entries.end(), [&](const auto& e) { return e.first == pluginId; });
+    if ((mine == entries.end() && mode <= 0) || (mine != entries.end() && mine->second == mode)) return;
     entries.erase(std::remove_if(entries.begin(), entries.end(), [&](const auto& e) { return e.first == pluginId; }), entries.end());
     if (mode > 0) entries.push_back({pluginId, mode});
     FILE* f = _wfopen(AtStartFile().c_str(), L"w");

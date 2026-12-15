@@ -28,6 +28,7 @@
 #include "campaigns.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -718,6 +719,7 @@ bool ParseColor(const std::string& v, Color* out) {
     float ch[4] = {0, 0, 0, 1};
     for (size_t i = 0; i * 2 + 1 < v.size(); ++i) {
         const std::string pair = v.substr(1 + i * 2, 2);
+        if (!std::isxdigit(static_cast<unsigned char>(pair[0])) || !std::isxdigit(static_cast<unsigned char>(pair[1]))) return false;
         char* end = nullptr;
         const long n = std::strtol(pair.c_str(), &end, 16);
         if (!end || *end) return false;

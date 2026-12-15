@@ -90,6 +90,10 @@ nav:
       - Campaigns: reference/api/campaigns.md
       - Draw: reference/api/draw.md
       - Camera: reference/api/camera.md
+      - PostProcess: reference/api/postprocess.md
+      - Screen: reference/api/screen.md
+      - Together: reference/api/together.md
+      - Data: reference/api/data.md
       - Net: reference/api/net.md
       - Json: reference/api/json.md
       - Steam: reference/api/steam.md

@@ -2472,6 +2472,8 @@ void RegisterTrack()
                            Is(Draw::Move(model, x, y, z + 150), "Draw::Move of a model false"), Is(Draw::Turn(model, 10, 45, 0), "Draw::Turn false"),
                            Is(Draw::Scale(model, 0.5), "Draw::Scale false"), Is(Draw::Effect(wave, x, y, z - 47, 0.5), "Draw::Effect false"),
                            Is(!Draw::Effect("/Game/NoSuchEffect.NoSuchEffect", x, y, z), "Draw::Effect of a missing system true"),
+                           Is(!Draw::Effect("/Game/Sound/Gameplay/SFX_SoftPop.SFX_SoftPop", x, y, z), "Draw::Effect of a sound true"),
+                           Is(!Draw::Sound(wave, 0.3), "Draw::Sound of an effect true"),
                            Is(Draw::Sound("/Game/Sound/Gameplay/SFX_SoftPop.SFX_SoftPop", 0.3), "Draw::Sound false"),
                            // A lite slot (-nosound) has no sound device for a plugin's own .wav: api_tests.py --full checks it.
                            Is(Plugins::ReadFile("nosound.txt") != "" || Draw::Sound(Plugins::Folder() + "beep.wav", 0.3), "Draw::Sound of the plugin's beep.wav false"),
@@ -3081,6 +3083,11 @@ void RegisterRace()
         {
             if (Elapsed() < 1.5)
                 return WAIT;
+            bool wasPractice = Race::IsPractice();
+            if (Race::LoadBall("x", false) || Race::LoadBall("L 1 2 nan\nR 0 0 0", false) || Race::LoadBall("R 0 0 0", false))
+                return "Race::LoadBall true for text that isn't a saved state";
+            if (Race::IsPractice() != wasPractice)
+                return "Race::LoadBall of a bad state changed the run (practice " + Race::IsPractice() + ")";
             if (!Race::LoadBall(savedBall, false))
                 return "Race::LoadBall false";
             if (!Race::IsPractice())
@@ -3434,6 +3441,48 @@ void RegisterEditor()
                            Is(!movedWithNothing, "Editor::MoveSelection true with nothing selected")};
         return All(c);
     });
+    // A duplicate is one step of the editor's undo history: undo takes the copy away again.
+    Add("editor", "Editor duplicate is one undo step", "Editor::DuplicateSelection,Editor::Undo", function() {
+        if (step == 0)
+        {
+            array<int> one = {piece};
+            Editor::Select(one);
+            id2 = Editor::Pieces().length();
+            array<int>@ copies = Editor::DuplicateSelection();
+            if (copies.length() != 1)
+                return "Editor::DuplicateSelection made " + copies.length();
+            id1 = copies[0];
+            if (int(Editor::Pieces().length()) != id2 + 1)
+                return "Editor::Pieces after Editor::DuplicateSelection: " + Editor::Pieces().length() + ", want " + (id2 + 1);
+            if (!Editor::Undo())
+                return "Editor::Undo false in the editor";
+            t0 = Host::Time();
+            step = 1;
+            return WAIT;
+        }
+        if (Elapsed() < 1)
+            return WAIT;
+        array<int> none;
+        Editor::Select(none);
+        array<string> c = {Is(int(Editor::Pieces().length()) == id2 && Editor::Pieces().find(id1) < 0,
+                              "Editor::Undo after Editor::DuplicateSelection: " + Editor::Pieces().length() + " pieces, want " + id2),
+                           Is(Editor::Pieces().find(piece) >= 0, "Editor::Undo after Editor::DuplicateSelection took the original")};
+        return All(c);
+    }, 10);
+    // Outside a session, Leave keeps a solo editor (and its unsaved work) open.
+    Add("editor", "Together leave in a solo editor", "Together::Leave", function() {
+        if (step == 0)
+        {
+            Together::Leave();
+            t0 = Host::Time();
+            step = 1;
+            return WAIT;
+        }
+        if (Elapsed() < 2)
+            return WAIT;
+        return Is(Editor::IsOpen() && !Together::IsHosting() && !Together::IsJoined(),
+                  "Together::Leave outside a session left the editor");
+    }, 10);
     Add("editor", "Editor piece scale", "Editor::GetScale", function() {
         double sx = 0, sy = 0, sz = 0, mx, my, mz;
         bool ok = Editor::GetScale(piece, sx, sy, sz);

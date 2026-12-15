@@ -11,7 +11,7 @@ lines, or when the game won't start.
 ```
 [21:25:25.230] [info] [replay-manager] loaded Replay Manager 0.1.0
 [21:26:20.142] [info] [host] race restarted from the beginning (1 this session)
-[21:28:03.931] [error] [my-plugin] stopped: exceeded its 50 ms budget
+[21:28:03.931] [error] [my-plugin] stopped: exceeded its 50 ms budget 4 times in a minute
 ```
 
 Write your own lines with `Log::Info`, `Log::Warn` and `Log::Error`. They're tagged with your plugin's id.
@@ -34,12 +34,14 @@ why it stopped:
 
 | Status | Cause |
 |---|---|
-| `stopped: exceeded its N ms budget` | A callback took longer than its [time budget](../concepts.md#the-time-budget): usually a loop that does too much, or never ends. |
+| `stopped: exceeded its N ms budget 4 times in a minute` | Callbacks took longer than their [time budget](../concepts.md#the-time-budget) too often: usually a loop that does too much, or never ends. (`Main` is stopped the first time: `stopped: exceeded its N ms budget`.) |
 | `exception: Null pointer access in ... line N` | A handle that was never set (a missing `@window = ...`), or one used before `Main()` set it. |
 | `exception: Index out of bounds ...` | An array read past its end. |
 | `off` | Turned off with its toggle in the plugin manager (turning it on starts it again; **turn on** on its card in the Classic theme). |
 | `needs cosmetic-kit` | A plugin in its `dependencies` isn't installed, is turned off, or has stopped. |
-| `error: an imported function was not found in its dependencies` | An `import ... from "id"` names a function that plugin doesn't have (the log lists each import). |
+| `error: an imported function was not found in its dependencies (see log)` | An `import ... from "id"` names a function that plugin doesn't have (the log lists each import). |
+| `error: imports from "id", not one of its dependencies` | An `import ... from "id"` names a plugin that isn't in `dependencies` (host 0.40.2 and newer). |
+| `error: does not compile (see log)` | The script has an error; the log has the file, line and message. |
 | `stopped: crashed in host code (...)` | Something failed inside the host while this plugin was running, usually after a game update. Worth reporting with host.log. |
 
 A stopped plugin stays stopped until the game restarts.
@@ -75,9 +77,9 @@ useful ones:
 |---|---|
 | `state` | Your windows' state: which are shown, and their texts. |
 | `viewtarget` | The camera the game is looking through. |
-| `editor` | The track editor's selected pieces, with positions and rotations, and the gizmo's position. |
-| `editor pieces` | Every piece of the map, with its position and what it's attached to. |
-| `openmap <name>` | On the Create page: opens the saved map whose file name contains the text. |
+| `race` | The race now: the track, the run, whether it's practice, the input. |
+| `hud` | The HUD's parts. |
+| `checkpoints` | The map's checkpoints, the current one and the counters. |
 | `find <text>` | Game objects and functions whose names contain the text. |
 
 The full list is in [`src/host/testchannel.hpp`](https://github.com/AnythingGoes-ballest/ballest-plugin-manager/blob/main/src/host/testchannel.hpp).

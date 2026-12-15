@@ -12,7 +12,8 @@ Writes to the host log, `%LOCALAPPDATA%\Ballest\Saved\PluginManager\host.log`. I
 starts and is the first place to look when a plugin misbehaves. Every line is tagged with the plugin's id.
 
 == Log::Info
-Writes an information line to the host log.
+Writes an information line to the host log. Each message is one line: line breaks in it become spaces, and it is
+cut after 4000 characters (host 0.40.2 and newer).
 --
 // Shows up in host.log as "[info] [my-plugin] loaded, 3 tracks remembered"
 Log::Info("loaded, " + trackCount + " tracks remembered");
@@ -121,7 +122,7 @@ if (sourceButton.Clicked())
 == Host::SetClipboard
 Puts a short line of text (1 to 200 characters, counted as Unicode characters rather than bytes, no line breaks) on
 the player's clipboard, so they can paste it elsewhere: a session code to send a friend, say. False if refused (empty,
-too long or more than one line) or the clipboard was busy. Every copy is logged.
+too long, more than one line or holding a control character) or the clipboard was busy. Every copy is logged.
 --
 if (copyButton.Clicked() && Host::SetClipboard(code))
     copyButton.label = "copied";
@@ -197,8 +198,8 @@ string icon = Plugins::Icon(i) != "" ? Plugins::Icon(i) : Plugins::DefaultIcon()
 window.AddImage(icon, 48, 48);
 
 == Plugins::Essential
-Whether the plugin is essential (`essential = true` in `[meta]`). Essential plugins are part of the host's own setup,
-like the plugin manager, and can't be removed.
+Whether the plugin is essential: only ever the plugin manager (from host 0.40.1, `essential = true` in any other
+plugin's `[meta]` is ignored). An essential plugin is part of the host's own setup and can't be removed.
 --
 // No remove button for essential plugins
 removeButton.visible = !Plugins::Essential(i);
@@ -377,7 +378,8 @@ for (uint k = 0; k < options.length(); k++)
     dropdown.AddOption(options[k]);
 
 == Settings::Get
-The setting's current value as text (`"true"`, `"56"`, `"0.35"`, ...).
+The setting's current value as text (`"true"`, `"56"`, `"0.35"`, ...). Another plugin's hidden setting reads ""
+(from host 0.40.2: it is that plugin's own saved data).
 --
 valueText.text = Settings::Get(i);
 
@@ -722,7 +724,7 @@ bar.SetCornerRadius(20);    // a pill
 == UI::Window.SetPadding
 The space between the window's edges and its rows: `x` on the left and right, `y` at the top and bottom. Without it,
 a window has 12 x 8 (16 all round when it covers part of the screen with `SetScreenSize`); a negative value puts that
-back. Requires host 0.23.6.
+axis's default back (before host 0.40.2 a negative for either put both back). Requires host 0.23.6.
 --
 window.SetPadding(14, 8);
 
@@ -990,7 +992,9 @@ int list = window.StartView();
 window.SetScrolling(list, true);
 
 == UI::Window.ClearView
-Removes every widget in a view. Widgets added afterwards go into that view, so it can be rebuilt.
+Removes every widget in a view. Widgets added afterwards go into that view, so it can be rebuilt. The removed widgets'
+handles stay valid but do nothing (they aren't freed until the plugin stops), so rebuild a view when its content
+changes, not every frame.
 --
 // Rebuild the settings view when the list of settings changes
 window.ClearView(settingsView);
@@ -1424,7 +1428,8 @@ if (!Input::Down(Input::MouseLeft))
     SnapSelection();
 
 == Input::AnyPressed
-A key that went down this frame, or `Input::None`: for letting the player choose a key. While the player types in a
+A key that went down this frame, or `Input::None`: for letting the player choose a key. It can be a key the `Key` list
+has no name for (Caps Lock, Print Screen, F13 and up); `Input::Name` calls those "Key<number>". While the player types in a
 plugin's text box it is `Input::Escape` or `Input::None`, as for `Pressed`.
 --
 Input::Key k = Input::AnyPressed();
@@ -1619,7 +1624,9 @@ string saved = Race::SaveBall();
 
 == Race::LoadBall
 Puts the ball back in a saved state, with its speed (`momentum`) or standing still. It always makes the run a practice
-run first (`StartPractice`), so a run with a restored position can never finish. False without a ball.
+run first (`StartPractice`), so a run with a restored position can never finish. False without a ball, and for text
+that isn't a state from `Race::SaveBall` (it needs its place and turn, every number finite; nothing changes then:
+host 0.40.2 and newer).
 --
 if (!Race::LoadBall(saved, true))
     Log::Warn("no ball");
@@ -1733,7 +1740,7 @@ animates its HUD, until the plugin clears it or stops (then its layouts, tints, 
 
 == Hud::Elements
 The parts of the HUD on screen now; empty off a track. `Name`, `Label`, `Shown` and `ParentShown` answer about the
-parts of the last call.
+parts of the last call to `Elements` by any plugin (call it first in the same callback).
 --
 array<string>@ parts = Hud::Elements();
 for (uint i = 0; i < parts.length(); i++)
@@ -1772,7 +1779,7 @@ Hud::SetLayout("PlayerUI/TimeGroup", 300, 50, 1.4);
 Hud::SetLayout("RaceUI/WBP_Leaderboard_0", 0, 0, 1, Hud::Off);
 
 == Hud::ClearLayout
-Gives the part back to the game.
+Gives the part back to the game, whichever plugin laid it out (a HUD editor plugin resets any part).
 --
 Hud::ClearLayout("PlayerUI/TimeGroup");
 
@@ -1789,12 +1796,13 @@ Hud::SetBlink(chosenKey);
 == Hud::SetPartColor
 Tints a named part of a HUD part: a variable of its widget blueprint, such as the input display's `Key_Up`,
 `Key_Down`, `Key_Left`, `Key_Right`, `Key_Jump` (boxes) or `Up`, `Down`, `Left`, `Right` (arrows). False if there is no
-such part.
+such part. The game may colour the part itself again (a key lit while pressed): calling this again with the same colour
+paints it again (host 0.40.2 and newer).
 --
 Hud::SetPartColor("PlayerUI/WBP_InputVisualizer", "Key_Jump", 1.0f, 0.1f, 0.1f, 0.85f);
 
 == Hud::ResetPartColor
-Gives the part back its own colour. A plugin's tints are also given back when it stops.
+Gives the part back its own colour, whichever plugin tinted it. A plugin's tints are also given back when it stops.
 --
 Hud::ResetPartColor("PlayerUI/WBP_InputVisualizer", "Key_Jump");
 
@@ -1820,8 +1828,9 @@ if (Race::IsComplete())
 The track editor. Pieces are identified by `int` ids. An id stops working once its piece is deleted: the functions
 taking it return false or skip it. Positions are in game units (`x`, `y`, `z`, with `z` up), rotations in degrees.
 `Select` and `DuplicateSelection` do their work through the game's editor. `SetLocation`, `SetRotation` and
-`RotatePieces` move pieces directly (not in the editor's undo history), except inside `Editor::BeginUndoStep` and while
-editing together, where they move them through the editor (recorded). The game's time for this work doesn't count
+`RotatePieces` move pieces directly (not in the editor's undo history). Inside `Editor::BeginUndoStep` they move them
+through the editor, recorded in that step; while editing together they move them through the editor too, so every
+player sees the move, but outside an undo step it still isn't undoable. The game's time for this work doesn't count
 against the plugin's time budget (up to 5 seconds a frame).
 
 == Editor::IsOpen
@@ -1994,7 +2003,8 @@ Starts one step of the editor's undo history: everything the plugin changes unti
 spawned, prefabs, deletes, and moves made with `SetLocation`, `SetRotation` or `RotatePieces`) is undone by one
 Ctrl+Z and redone by one Ctrl+Y. Nested calls share the outermost step. The step is your plugin's: another plugin
 can't join or end it (its `BeginUndoStep` is false while yours is open). A step left open is closed as soon as the
-frame's plugin code has run, so end it in the same callback. New pieces' ids (from `PlacePieces` or `SpawnPieces`)
+callback that began it returns (from host 0.40.2; before, at the end of the frame's plugin code), so end it in the
+same callback. New pieces' ids (from `PlacePieces` or `SpawnPieces`)
 work at once inside the step, though `Editor::Pieces` lists them only once it ends. False outside the editor and in a
 test run. Requires host 0.39.0. (Host 0.40.0: paints in a step stay in it on Ballest 0.4.3. In the first moment after a
 map opens, the editor adds its own loading steps after yours: wait a second after opening before making one.)
@@ -2010,7 +2020,7 @@ BP_BaseItem_C), and for each nine numbers in `transforms` (x, y, z, pitch, yaw, 
 when given, has a material path per piece from the editor's library (`Editor::PaletteMaterials`; "" keeps the
 piece's own); while hosting Create Together the materials are left out (the pieces keep their own), as `SetMaterial`
 isn't offered then. With a `group` name (1 to 64 letters A-Z and digits 0-9, as the editor allows), the new pieces become
-one of the editor's groups with that name; the player's selection is kept. Returns the new pieces' ids, which work at once (with `SetMaterial`, `Select`,
+one of the editor's groups with that name (not while editing together, when groups are off); the player's selection is kept. Returns the new pieces' ids, which work at once (with `SetMaterial`, `Select`,
 moves), -1 for one that wasn't placed: a class that isn't a piece, a material that isn't the library's, a transform
 that isn't finite. 500 pieces a call at most. Not while editing together as a joiner, nor in a test run. Requires
 host 0.39.0.
@@ -2031,7 +2041,8 @@ Editor::SetMaterial(piece, "/Game/Art/Materials/Environment/Materials/Instances_
 
 == Editor::GroupSelection
 Groups the selected pieces, as the editor's Group button does, and names the group when a name is given (1 to 64
-letters A-Z and digits 0-9: the editor refuses spaces and other characters). Groups are saved with the map. Not while editing together as a joiner, nor in a test run.
+letters A-Z and digits 0-9: the editor refuses spaces and other characters). Groups are saved with the map. Not while editing together (groups are off for everyone then; host 0.40.2 returns
+false, before it was true with nothing grouped), nor in a test run.
 Requires host 0.39.0.
 --
 Editor::Select(frame);
@@ -2140,8 +2151,8 @@ if (copies.length() == 0)
 
 == Editor::RotatePieces
 Turns pieces about a point by the given degrees around the world X, Y and Z axes (X first, then Y, then Z). Both
-their positions and their rotations turn. As `SetLocation`: moved directly (not undoable) unless inside
-`Editor::BeginUndoStep` or while editing together.
+their positions and their rotations turn. As `SetLocation`: undoable only inside `Editor::BeginUndoStep`. Nothing
+while editing together as a joiner.
 --
 // Turn the selection 90 degrees around the vertical axis through its centre
 array<int>@ ids = Editor::Selection();
@@ -2197,7 +2208,8 @@ if (Editor::GetRotateMode() == Editor::RotateMirrored)
     Log::Info("mirrored");
 
 == Editor::NextClick
-The next click on the world (not on the editor's panels) since the last call, oldest first, as the editor handled it:
+The next click on the world (not on the editor's panels) since this plugin's last call, oldest first (each plugin
+gets every click; up to the last 16 are kept), as the editor handled it:
 the piece clicked (-1 for none; found by the editor's own pick), the keys held (`Editor::ClickShift`, `ClickCtrl`, `ClickAlt`, and
 `ClickOnGizmo` when the click was on the move/rotate/scale gizmo) and whether that piece was selected before the
 click. The game's own clicks: a plain click selects just that piece; Shift and Ctrl add it; neither removes.
@@ -2257,12 +2269,13 @@ int rotateChoice = Editor::AddToolbarChoice("/Game/Art/UI/Textures/Editor/t_rota
                                             {"default", "center", "mirrored"}, 0);
 
 == Editor::ToolbarChoice
-The option a toolbar button shows now (its index), or -1 if there is no such button.
+The option a toolbar button of your plugin's shows now (its index), or -1 if there is no such button (or it is another
+plugin's).
 --
 int chosen = Editor::ToolbarChoice(rotateChoice);
 
 == Editor::SetToolbarChoice
-Shows another option on a toolbar button.
+Shows another option on a toolbar button of your plugin's (nothing for another plugin's, or an option out of range).
 --
 Editor::SetToolbarChoice(rotateChoice, 0);
 
@@ -2398,7 +2411,8 @@ run finished or is a DNF is a rule for the plugin to keep; the replay system onl
 
 This function only prepares native ghosts. It is refused while the leaderboard's replay mode is active, and the
 leaderboard will not take over a prepared plugin group. The plugin owns its camera, HUD and rules, and should call
-`Replay::StopGhosts()` before leaving the presentation.
+`Replay::StopGhosts()` before leaving the presentation. While the ghosts are prepared, a run the player races doesn't
+go to any leaderboard (host 0.40.2 and newer).
 --
 array<string> names = {"Ada", "Ben"};
 array<string> recordings = {adaReplay, benReplay};
@@ -2478,7 +2492,8 @@ Adds a ball. `AddBall(id, name, image, preview, model)`:
 | `preview` | The picture on its tile on the Customize page (a PNG in your folder), or `""` to show the texture. |
 | `model` | Optional: a [model file](../../guides/cosmetics.md#models) of 3D parts built around the ball and rolling with it (raised details, lights, a spinning blade), a [3D model file](../../guides/cosmetics.md#3d-model-files) (`.glb`, `.gltf` or `.obj`, from host 0.16.0), or `""` for none. |
 
-Returns false, and logs why, if it can't be added.
+Returns false, and logs why, if it can't be added. An id that is already added (by any plugin, or by yours before a
+reload) returns true and keeps the first one: that is why ids start with your plugin's id.
 --
 string f = Plugins::Folder();       // this plugin's own folder (where planet.png is)
 Cosmetics::AddBall("my-balls.planet",       // id: "<plugin id>.<ball>"
@@ -2961,7 +2976,8 @@ shorter than 1 s on the race clock, on a track with no `Race::TrackKey`, or unfi
 where it started is dropped. Everything here needs host 0.24.0.
 
 == Runs::SetKeep
-How many runs are kept (1 to 500, 10 until set); the oldest go first. Pinned runs don't count.
+How many runs are kept (1 to 500, 10 until set); the oldest go first. Pinned runs don't count. One number for every
+plugin (the last set wins), and the oldest runs past it are deleted from disk at once.
 --
 Runs::SetKeep(25);
 
@@ -3130,7 +3146,8 @@ Tracks::OpenLocal("Map_LevelEditorMain&My Map_AnythingGoes.balledit");
 == Tracks::InstallLocalMap
 Puts a map file that ships in your plugin's folder into the player's own maps folder, where the game opens local maps
 from (`Tracks::OpenLocal`). It copies when the map isn't there yet or your copy is newer; a copy the player edited since
-(newer than yours) is kept. Only an editor map file ("Map_LevelEditorMain&<name>_<type>.balledit") that was never
+(newer than yours) is kept. Any older map of the player's with that file name is written over, so give yours a name of
+its own; one the player published is never written over (-1; host 0.40.2 and newer). Only an editor map file ("Map_LevelEditorMain&<name>_<type>.balledit") that was never
 published (its file must say `"levelPublishedFileId": -1`; a file that doesn't say is refused). `file` is a path in
 your plugin's folder (no `..`, drive or leading slash). 1 when copied, 0 when already there, -1 when not done:
 `OpenState` says why (the game may still be starting: try again a moment later). Requires host 0.26.0.
@@ -3235,7 +3252,7 @@ string id = Workshop::Id(query, 0);
 
 == Workshop::Forget
 Forgets a query's results (the maps themselves are still known by id). Queries past the 256 newest are forgotten by
-themselves.
+themselves. Query numbers are shared by all plugins: forget only your own.
 --
 Workshop::Forget(query);
 
@@ -3407,8 +3424,9 @@ for (uint i = 0; i < ids.length(); i++)
     Hub::SetEntryBadge(ids[i], "" + Workshop::Subscribers(ids[i]));
 
 == Hub::SetAuthorButton
-A button right after the author's name in the hub's info panel, labelled `label`; `""` removes it. Requires host
-0.23.0.
+A button right after the author's name in the hub's info panel, labelled `label`; `""` removes it. There is one such
+button, shared by all plugins (the last label set wins, and any plugin can read its clicks); it stays after the plugin
+that set it stops until another sets it. Requires host 0.23.0.
 --
 Hub::SetAuthorButton("more by this author");
 
@@ -3459,20 +3477,23 @@ int faint = Draw::Tube(path, 5, 0.2f, 0.6f, 1.0f, false, 0.25f);    // a quarter
 
 == Draw::Glow
 Changes a glowing shape's colour and brightness in place (`0` is dark; shapes are made at 8). For fading a shape
-in and out smoothly, without making it again. Requires host 0.14.0.
+in and out smoothly, without making it again. False if the id isn't one of your shapes (or it is gone). Requires host
+0.14.0.
 --
 Draw::Glow(trail, 0.2f, 0.6f, 1.0f, 8 * fade);
 
 == Draw::Fade
 Changes a see-through shape's opacity in place (a shape made with an opacity below 1; `0` is invisible, `1` solid).
-For fading glass in and out without making it again. Requires host 0.14.0.
+For fading glass in and out without making it again. False if the id isn't one of your shapes (or it is gone).
+Requires host 0.14.0.
 --
 Draw::Fade(segment, 0.25f + 0.65f * (1 - age));
 
 == Draw::Segments
 Many separate straight tubes in one shape (one object to draw, so thousands cost little): the points come in pairs,
 the start then the end of each (x, y, z of each point, one after another). Pairs shorter than 2 cm are skipped.
-Colours and `opacity` as `Tube`'s. Returns its id, or 0 (fewer than two points). Requires host 0.25.0.
+Colours and `opacity` as `Tube`'s. A last point without a partner is left out. Returns its id, or 0 (fewer than two
+points). Requires host 0.25.0.
 --
 array<double> ticks = {x, y, z, x, y, z + 50,   x2, y2, z2, x2, y2, z2 + 50};
 int marks = Draw::Segments(ticks, 2, 1, 1, 1, true);
@@ -3492,6 +3513,7 @@ Draw::Move(ball, x, y, z);
 
 == Draw::Move
 Puts a shape somewhere else: a ball's middle goes to the point; a tube moves by as much as its first placement.
+False if the id isn't one of your shapes (or it is gone).
 --
 Draw::Move(ball, x, y, z);
 
@@ -3514,12 +3536,14 @@ int track = Draw::Model(Plugins::Folder() + "tracks/" + Editor::MapName() + ".tx
 Draw::Collide(track);
 
 == Draw::Turn
-Turns a shape: pitch, yaw and roll in degrees, as the engine's rotations are. Requires host 0.20.0.
+Turns a shape: pitch, yaw and roll in degrees, as the engine's rotations are. False if the id isn't one of your
+shapes (or it is gone). Requires host 0.20.0.
 --
 Draw::Turn(star, 0, Host::Time() * 180, 0);
 
 == Draw::Scale
-Makes a shape bigger or smaller: 1 is the size it was made. Requires host 0.20.0.
+Makes a shape bigger or smaller: 1 is the size it was made. False if the id isn't one of your shapes (or it is
+gone). Requires host 0.20.0.
 --
 Draw::Scale(star, 0.5);
 
@@ -3539,7 +3563,7 @@ Draw::Sound("/Game/Sound/Gameplay/SFX_SoftPop.SFX_SoftPop", 0.5, 1.2);
 Draw::Sound(Plugins::Folder() + "sounds/boing.wav");
 
 == Draw::Show
-Shows or hides a shape.
+Shows or hides a shape. False if the id isn't one of your shapes (or it is gone).
 --
 Draw::Show(trail, false);
 
@@ -3563,7 +3587,8 @@ stops. Everything here needs host 0.21.0.
 Sets one of the engine's post-process settings by its name, as `FPostProcessSettings` names it: a number takes `x`;
 a colour takes `x, y, z, w` as red, green, blue and alpha; the colour-grading ones (`ColorSaturation`,
 `ColorContrast`, `ColorGamma`, `ColorGain`, `ColorOffset` and their `Shadows`, `Midtones` and `Highlights` forms)
-take red, green, blue and an overall multiplier. False (with why in the log) if there's no such setting. Grading
+take red, green, blue and an overall multiplier. False (with why in the log) if there's no such setting, or it is
+one that isn't a number or a colour (a texture, a list). Grading
 applies after `SceneColorTint`, so tint with `ColorGain` when saturation is lowered; `WhiteTemp` above 6500 is warmer,
 below is cooler (measured).
 --
@@ -3573,7 +3598,8 @@ PostProcess::Set("ColorContrast", 1.4, 1.4, 1.4, 1);
 PostProcess::Set("VignetteIntensity", 1);
 
 == PostProcess::SetWeight
-How strong the filter is, from 0 (none) to 1 (full): everything set is blended in by this much.
+How strong the filter is, from 0 (none) to 1 (full): everything set is blended in by this much. Values outside are
+taken as 0 or 1.
 --
 PostProcess::SetWeight(Intensity / 100);
 
@@ -3586,7 +3612,8 @@ PostProcess::Clear();
 Looking through a camera of your own, and where things are on screen. Everything here needs host 0.14.0.
 
 == Camera::Shake
-Shakes the player's camera the way the game does, `scale` times as hard. Requires host 0.20.0.
+Shakes the player's camera the way the game does, `scale` times as hard. False if there is no camera to shake.
+Requires host 0.20.0.
 --
 Camera::Shake(0.5);
 
@@ -3633,13 +3660,14 @@ is watched. Requires host 0.31.0.
 menu.visible = Camera::Inspecting();
 
 == Camera::Take
-Makes the game look through your camera, starting where the game's camera is. False if another plugin has it.
+Makes the game look through your camera, starting where the game's camera is. False if another plugin has it. A new
+map gives the camera back to the game (`IsTaken` is false then): take it again there.
 --
 Camera::Take();
 
 == Camera::Set
 Places your camera: where it is, which way it looks (degrees; pitch up and down, yaw around) and how wide (field of
-view, degrees).
+view, degrees; 90 when left out). False unless you have the camera (`Camera::Take`).
 --
 Camera::Set(x, y, z, -30, 45, 80);
 
@@ -3792,7 +3820,7 @@ string picture = Net::SaveBody(request, "wrongwaysign.png");
 Takes a picture of the game's view without any UI (the game's own screenshot: no HUD, no editor panels, no plugin
 windows), cuts the middle of it to 16:10 at 480 x 300 and saves it as a PNG in your plugin's cache,
 `PluginManager\cache\<plugin id>\<name>.png`, written over if it is there. `name` is a plain name (letters, digits,
-`-`, `_`, `.`). It takes a frame or two: poll `Screen::CaptureState`. One capture at a time; false if refused.
+`-`, `_`, `.`; up to 96 characters, not starting with `.`). It takes a frame or two: poll `Screen::CaptureState`. One capture at a time; false if refused.
 Requires host 0.33.0.
 --
 if (Screen::Capture("my-picture"))
@@ -3830,12 +3858,14 @@ if (Net::Status(request) == 0)
 
 == Net::Forget
 Drops a request's result. A finished result you don't forget stays until the first request started (by any plugin)
-5 minutes or more after it finished; it is dropped then. Requires host 0.26.0.
+5 minutes or more after it finished; it is dropped then. A request forgotten while it runs still counts toward the 4
+under way until it ends. Requires host 0.26.0.
 --
 Net::Forget(request);
 
 == Net::Refusal
-Why the last `Net::Get`, `Net::Post` or `Net::Send` returned 0. Requires host 0.26.0.
+Why your plugin's last `Net::Get`, `Net::Post` or `Net::Send` returned 0 (each plugin's own from host 0.40.2).
+Requires host 0.26.0.
 --
 if (Net::Get(url) == 0)
     Log::Warn(Net::Refusal());
@@ -3898,8 +3928,8 @@ string reply;
 array<int>@ made = Prefabs::Spawn("bench", reply);
 
 == Prefabs::Delete
-Deletes a prefab's file, as the game's `deleteprefab` does. True when the file is gone from the folder; `reply` is
-what the game said.
+Deletes a prefab's file, as the game's `deleteprefab` does. True when no such file is left in the folder (a name
+that never had a file is true too); `reply` is what the game said.
 Requires host 0.33.0.
 --
 string reply;
@@ -4002,7 +4032,11 @@ if (Race::ClearLocalRecord("My Track"))
 From now on (this game session) the game saves no record for that map: each finish there is marked practice-only in
 the game's own finish snapshot, so the game keeps it out of its records (time, medal, splits, PB ghost). Only for
 the player's own never-published maps; false otherwise. A finish is kept out only when the map raced is that
-never-published map (a track of the same name elsewhere keeps its records). Call it again each game session. Requires host 0.26.0.
+never-published map (a track of the same name elsewhere keeps its records). Call it again each game session. Since the
+game's 2026-10-31 update the game may take a finish without that snapshot: from host 0.40.2, a finish that still
+changed the map's record has the record emptied a moment later (so the record the map had before is gone too). The map
+is named as the record names it: the name part of its file, `Map_LevelEditorMain&<name>_<type>.balledit`. Requires host
+0.26.0.
 --
 Race::SuppressLocalRecords("My Track");
 
@@ -4014,7 +4048,9 @@ double t = Race::LocalRecordTime("My Track");
 
 == Runs::Replay
 A kept run's replay as the host recorded it: the game's own ghost JSON (locations, elapsedTime, rotations,
-velocities, the player's look), "" if it can't be read. For sending a run somewhere (a plugin's own server). The game
+velocities, the player's look), "" if it can't be read. For sending a run somewhere (a plugin's own server). A kept
+run says nothing about whether it was practice-free: check `Race::RunTainted` when the run finishes, before keeping
+it for a board of your own. The game
 writes no ghost file of its own for a local map raced with `Tracks::OpenLocal`; this is the run's replay there.
 Requires host 0.26.0.
 --
@@ -4288,7 +4324,8 @@ if (maps.length() > 0)
 == Together::OwnAddress Together::Join Together::Leave
 `OwnAddress` is where others reach this game's editor: "steam.<Steam id>" (a test copy: "127.0.0.1:<port>"). `Join`
 connects to a host's address; a player's game joins only Steam addresses (false for anything else). `Leave` ends this
-game's part in a session (back to the main menu); for a host, the session ends for everyone.
+game's part in a session (back to the main menu); for a host, the session ends for everyone. Outside a session it does
+nothing (an editor of the player's own stays open; before host 0.40.2 it went back to the menu).
 --
 string address = Together::LobbyData("addr");
 if (!Together::Join(address))

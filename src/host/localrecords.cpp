@@ -33,6 +33,7 @@ int MemberOffset(Obj structure, const std::string& prefix) {
 }
 
 std::set<std::string> gSuppressed;
+int gHookedRun = -2;                    // the run whose finish the snapshot hook marked practice-only
 NativeFunction gCaptureOriginal = nullptr;
 Obj gCaptureFunction = nullptr;
 
@@ -61,6 +62,7 @@ void HookedCapture(Obj context, uint8_t* frame, void* result) {
     // the name, and the map raced now is the player's own never-published one (not another track of the same name)
     if (result && race::OnTrack() && gSuppressed.count(track.name) && race::OwnUnpublishedMapHere(&why)) {
         static_cast<uint8_t*>(result)[8] = 1;        // BallestFinishPostingSnapshot.bPracticeOnly
+        gHookedRun = race::RunId();
         hostlog::Info("local records: the finish on '" + track.name + "' kept out of the game's records (suppressed)");
     }
 }
@@ -162,7 +164,36 @@ bool Clear(const std::string& levelName, std::string* error) {
     return true;
 }
 
+// A suppressed map's finish the snapshot hook didn't see (since the race went native the game may take its snapshot
+// without the hook): the record the game saved for it is replaced by an empty one, a moment after the finish (the
+// game saves it then). The record as it was when the run began tells whether the finish changed it.
+void KeepFinishesOut() {
+    static int run = -2, cleared = -2;
+    static double before = -1, finishedAt = -1;
+    if (gSuppressed.empty() || !race::OnTrack()) return;
+    const std::string name = race::CurrentTrack().name;
+    if (!gSuppressed.count(name) || !RacedNow(name)) return;
+    if (race::RunId() != run) {                         // a new run: the record as it is before it
+        run = race::RunId();
+        finishedAt = -1;
+        double best = 0;
+        int splits = 0, samples = 0;
+        before = Read(name, &best, &splits, &samples) ? best : 0;
+    }
+    if (!race::Complete() || cleared == run || gHookedRun == run) return;
+    if (finishedAt < 0) finishedAt = game::Seconds();
+    if (game::Seconds() - finishedAt < 2) return;
+    cleared = run;
+    double best = 0;
+    int splits = 0, samples = 0;
+    if (!Read(name, &best, &splits, &samples) || best == before) return;
+    std::string error;
+    if (ClearNow(name, &error)) hostlog::Info("local records: a finish on '" + name + "' reached the game's records anyway: emptied");
+    else hostlog::Warn("local records: emptying '" + name + "' after a finish failed: " + error);
+}
+
 void Frame() {
+    KeepFinishesOut();
     if (gPendingClears.empty() || !race::OnTrack()) return;
     const std::string name = race::CurrentTrack().name;
     if (!gPendingClears.count(name) || !RacedNow(name)) return;

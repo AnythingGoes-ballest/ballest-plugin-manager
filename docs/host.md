@@ -77,7 +77,8 @@ plugin's GitHub repo and lists the SHA-256 of every file the game downloads:
 1. Its own repo: `info.toml`, the scripts, and optionally an `icon.png` (256x256; plugins without one get the
    default icon). A `description` and `min_host` in `[meta]` show in the browser.
 2. Commit, tag it with its version (`v0.1.0`) and push the tag.
-3. Here: `python tools/registry.py add ../<plugin repo> v0.1.0`, then commit and push `registry.json`. Everyone's
+3. Here: `python tools/registry.py add ../<plugin repo> v0.1.0` (add `--repo <owner>/<repo>` for a repo outside
+   AnythingGoes-ballest), then commit and push `registry.json`. Everyone's
    browser shows the new version (as an update if they have an older one) the next time it loads the registry.
 
 ### Plugins with cooked content (release files)
@@ -238,15 +239,15 @@ There's deliberately no command that mounts a container without the check, or fr
 ### API tests
 
 ```bash
-python tools/api_tests.py             # every script API function, in the game: which work and which are broken
+python tools/api_tests.py --slot N    # every script API function, in sandboxed test copy N: which work and which are broken
 python tools/api_tests.py --coverage  # (no game) every documented API has a test; also run by the docs CI
 ```
 
 After a game update, this says exactly which API functions still work. `tools/api-tests` is a plugin with tests for
 all of them. The runner installs it for the run only, with every other plugin turned off, then launches the game.
 The plugin drives the game itself (with `Console::Run` and the host's test commands) through phases: the main menu,
-the Customize page, a simulated replay, an official track before and during a race, a workshop track, the track
-editor with a saved map (opened, never saved) and a test run in it. A full run takes about four minutes.
+the Customize page, a simulated replay, the workshop test map before and during a race, the track editor with a saved
+map (opened, never saved) and a test run in it. It only runs in a sandboxed test copy (`--slot N`), headless. A full run takes about four minutes.
 
 Each test checks what a plugin can see: return values, the log (`Log::Line`), and the host's test commands for the
 game's state (what's on screen, whether the ball is hidden, a HUD part's opacity). The report
@@ -259,9 +260,11 @@ Some functions can't be checked by script: `Plugins::OpenFolder` would open a Fi
 by hand.
 
 A new API function needs a test: add one to `tools/api-tests/main.as`, naming what it covers. The docs CI fails
-while any documented function has none. Options: `--phases core,ui,...` runs some phases only, `--track <level>`
-picks the track (default Leth Trial 01, which has checkpoints besides the finish), `--editor-map <name part>` picks
-the saved map, `--keep` leaves the game open.
+while any documented function has none. Options: `--slot N` (required) picks the test copy, `--host <dll>`
+gives it a host build of its own, `--phases core,ui,...` runs some phases only, `--track` picks the race track (default
+the workshop test map 3805348161: race tests only on it or your own create-mode maps), `--workshop <id>` the workshop
+phase's map, `--editor-map <name part>` picks the saved map, `--keep` leaves the copy open. `--window` and `--full`
+(a window, the full renderer and sound) only when asked for.
 
 - Log: `%LOCALAPPDATA%\Ballest\Saved\PluginManager\host.log` (host and plugins; screenshots from the suite land here too)
 - `python tools/symbolize.py` names the host's frames in the newest crash report
@@ -303,8 +306,8 @@ the saved map, `--keep` leaves the game open.
   command is about one frame (33 ms at the headless 30 fps), `state` about 8 ms, `render` about 0.1 s (measured
   2026-10-24; through the file channel one command took about 6 s). `sandbox.py run` and `shot` use the pipe
   automatically when the slot's host has it, and a quicker file channel otherwise.
-- `python tools/dev_session.py commands.txt [--map Map_Track13] [--attach]` runs test-channel commands against a fresh
-  game, or with `--attach` against the one a previous `--keep` run left open
+- `python tools/dev_session.py commands.txt --slot N [--map ...] [--attach]` runs test-channel commands in sandboxed
+  test copy N (it refuses without `--slot`), or with `--attach` in the one a previous `--keep` run left open
 - `python tools/memread.py` (as a library) reads a running game's memory, read-only, to measure layouts
 - `python tools/measure_follow.py` samples the replay camera in default and follow 3D modes during a real replay
 

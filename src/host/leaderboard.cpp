@@ -451,7 +451,9 @@ void RowsFrame() {
         for (size_t i = 0; i < sourceShown.size(); ++i)
             if (static_cast<int>(i) == gGhostRow) sourceShown[i].lit = sourceShown[i].ghost = true;
     }
-    if (!source && (gGhostRow >= 0 || gWatchSession)) {   // left the track: the game's ghost session went with it
+    // left the track (or the source stopped applying): the game's ghost session went with it, and what the plugin handed
+    // over (its own best too) was for that track only
+    if (!source && (gGhostRow >= 0 || gWatchSession || !gOwnReplay.empty() || !gHanded.empty())) {
         gWatchSession = gWatchEntered = false;
         gWatchPending.clear();
         gHanded.clear();
@@ -741,6 +743,8 @@ void ClearSource(int owner) {
     gSourceOwner = -1;
     gSourceKey.clear();
     gSourceRows.clear();
+    gHanded.clear();                    // (its replays, the player's own best too, were the source's)
+    gOwnReplay.clear();
 }
 
 bool SourceShown() { return gSourceShown && gTabOpen; }
@@ -766,9 +770,10 @@ void RestoreRaceSession() {
         hostlog::Warn("leaderboard: the race's ghost session didn't open again: " + error);
         return;
     }
-    if (gOwnReplay.empty()) nativeghost::LoadOwnBest();
+    const bool source = SourceApplies();    // (a plugin's replays only where its source applies)
+    if (gOwnReplay.empty() || !source) nativeghost::LoadOwnBest();
     else ApplyOwnReplay();
-    if (!gGhostId.empty() && gHanded.count(gGhostId)) {
+    if (source && !gGhostId.empty() && gHanded.count(gGhostId)) {
         std::string why;
         if (!nativeghost::LoadAsRival(gGhostId, gHanded[gGhostId], &why)) nativeghost::Load(gGhostId, gHanded[gGhostId], &why);
         nativeghost::Select(gGhostId, 1, nullptr);

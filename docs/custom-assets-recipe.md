@@ -57,7 +57,7 @@ Each run is a new **build N**. The steps and their measured times:
 ## 4. The plugin
 ```
 <plugin>/
-  info.toml          (the container is not listed: it comes from the release, see 3.)
+  info.toml          (the container is not listed: it comes from the release, see host.md, "Plugins with cooked content")
   main.as
   models/ball.txt
   assets/<mod>_b0001-Windows.utoc / .ucas / .pak     (from make_mod_container.py)
@@ -117,9 +117,9 @@ The cook dominates. Every build stays mounted until the game closes, at about 17
 - **TODO, not built:** cosmetic-only enforcement. A container could hold a mesh with collision, or a material with
   world-position offset. Before release: taint runs while a plugin's container holding anything but materials, material
   instances and textures is mounted, and/or allow containers only on the player's own never-published maps.
-- **TODO:** the registry's `review_guard.py` refuses `.pak` and other packed files from contributors. Shipping containers
-  through the public registry needs a policy decision: for example, maintainers build containers from a reviewed content
-  project, as with `version.dll`.
+- **Done:** shipping containers through the registry. `review_guard.py` refuses `.pak` and other packed files from
+  contributors; containers reach players as maintainer-built release files pinned by SHA-256 (see
+  [Working on the host](host.md#plugins-with-cooked-content-release-files)), never committed to a repo.
 - **Shelf tiles:** a custom ball's Customize tile uses the plugin's preview picture (the `AddBall` preview argument), not a
   live render. Give it a preview PNG. Not checked beyond that.
 - `GetMaterial(0)` reads null on some shelf `BP_LBall05` instances: their look is drawn by a skin child actor. Harmless.

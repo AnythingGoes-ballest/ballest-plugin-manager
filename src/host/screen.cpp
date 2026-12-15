@@ -163,15 +163,16 @@ void Frame() {
     if (waiting.empty()) return;
     const std::wstring folder = SavedDir() + L"\\Screenshots\\Windows\\";
     for (const auto& c : waiting) {
-        // the newest screenshot the game wrote since the capture was asked for, once it can be opened alone
+        // the first screenshot the game wrote since the capture was asked for (one the player takes a moment later
+        // is newer, and is left alone), once it can be opened alone
         WIN32_FIND_DATAW fd;
         std::wstring found;
-        FILETIME newest = c->after;
+        FILETIME first{};
         HANDLE find = FindFirstFileW((folder + L"ScreenShot*.png").c_str(), &fd);
         if (find != INVALID_HANDLE_VALUE) {
             do
-                if (CompareFileTime(&fd.ftLastWriteTime, &newest) > 0) {
-                    newest = fd.ftLastWriteTime;
+                if (CompareFileTime(&fd.ftCreationTime, &c->after) > 0 && (found.empty() || CompareFileTime(&fd.ftCreationTime, &first) < 0)) {
+                    first = fd.ftCreationTime;
                     found = folder + fd.cFileName;
                 }
             while (FindNextFileW(find, &fd));

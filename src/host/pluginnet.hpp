@@ -23,7 +23,7 @@ bool DomainAllowed(const std::string& domain, std::string* why);
 // A request id (> 0), or 0 if refused (LastRefusal says why, and it is logged).
 int Start(int owner, const std::string& pluginId, const std::vector<std::string>& domains, const std::string& method, const std::string& url,
           const std::string& body, const std::string& contentType, const std::string& bearer, int timeoutMs);
-std::string LastRefusal();
+std::string LastRefusal(int owner);
 bool Done(int owner, int id);
 int Status(int owner, int id);                  // the HTTP status once done, 0 when no response came (Error says why)
 std::string Body(int owner, int id);

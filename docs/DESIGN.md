@@ -115,8 +115,8 @@ Typed wrappers built only from measured classes and functions:
 
 ### 3.6 Plugin manager
 - As built: `plugins/<id>/info.toml` beside the exe, one folder per plugin, whether bundled or installed from the
-  registry (section 3.7). The manifest below is the fuller plan; `id` comes from the folder name today, and
-  dependencies, exports and permissions are not built yet.
+  registry (section 3.7). The manifest below is the fuller plan; `id` comes from the folder name today. Dependencies and
+  `import ... from` (only from a listed dependency) are built; permissions and a separate exports list are not.
 - Manifest:
 
 ```toml
@@ -182,7 +182,8 @@ Main, and hot reload. Built: per-plugin storage (`Storage`) and Openplanet-style
   tagged `[Setting ...]` becomes a setting (bool, int, uint, float, double, string; name, description, min/max,
   hidden). Its value after the module is built is the default; the saved value (Storage "setting.<variable>") is
   written into the variable before Main. Values at their default are not saved.
-- The plugin manager edits another plugin's variables through `Settings::Set` (essential plugins only), which writes
+- The plugin manager edits another plugin's variables through `Settings::Set` (the plugin manager for any plugin; a
+  plugin for its own), which writes
   the script global directly between callbacks and runs the owner's `OnSettingsChanged()` before its next Update.
   Saving is throttled (a dragged slider changes a value every frame). A plugin's settings are forgotten, after
   saving, before its module is discarded on removal.
@@ -266,12 +267,13 @@ Gate mechanism: the host intercepts the game's score-submission call and drops i
   for game events is not built yet.)
 - M3: AngelScript runtime: modules per plugin, Main and Update, time budget, exceptions stop the plugin. Done.
   Coroutines (yield in Main) and hot reload are not built yet.
-- M4: services: UI (footer, panels, windows of widgets), input, cursor, replay, race, storage. Done. Settings not yet.
+- M4: services: UI (footer, panels, windows of widgets), input, cursor, replay, race, storage. Done.
 - M5: plugin manager plugin. Done (footer entry, panel with live status, console, plugin browser).
 - M6: replay manager plugin, beyond the Lua mods: true length for any replay, pause, Space, .1x-5x, scrubbing,
   restart at the end, follow 3D, free camera. Done; follow 3D confirmed by hand on a real replay, the free
   camera spawns in a real replay but its controls are not yet confirmed.
-- M7: trust tiers and the leaderboard gate. Not started.
+- M7: the leaderboard gate (the upload guard: a run the host touched never reaches a leaderboard) is built. Trust
+  tiers are not.
 - M8: registry and live install, update and remove from GitHub. Done and verified in game from GitHub.
 - M10: the host updates itself from the registry's "host" entry (release asset version.dll + bundled plugins at the
   tag, all SHA-256 checked): the loaded version.dll is renamed aside (measured: Windows allows renaming a loaded

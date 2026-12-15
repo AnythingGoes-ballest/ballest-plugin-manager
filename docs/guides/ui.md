@@ -149,7 +149,8 @@ when they can be clicked.
 ## Movable windows
 
 Set `movable` after placing the window, and the player can drag it whenever the cursor is on screen. Where they
-leave it is saved, and **reset position** on the plugin's settings page puts it back where you placed it.
+leave it is saved, and the **reset** button on the plugin's settings page (its "window position" row; **reset position**
+in the Classic theme) puts it back where you placed it.
 
 ```cpp
 window.SetOffset(40, 40);
@@ -237,9 +238,14 @@ Icons are game textures (`/Game/...`, for example `/Game/Art/UI/Textures/Keyboar
 or PNGs in your plugin's folder. Both go away when your plugin stops.
 
 ```cpp
-int rotateChoice = Editor::AddToolbarChoice("/Game/Art/UI/Textures/Editor/t_rotateIcon.t_rotateIcon",
+int rotateChoice;
+
+void Main()
+{
+    rotateChoice = Editor::AddToolbarChoice("/Game/Art/UI/Textures/Editor/t_rotateIcon.t_rotateIcon",
                                             {"default", "center", "mirrored"}, 0);
-Editor::AddHotkey(Plugins::Folder() + "keyboard_g.png", "group");
+    Editor::AddHotkey(Plugins::Folder() + "keyboard_g.png", "group");
+}
 
 void Update(float dt)
 {

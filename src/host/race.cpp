@@ -1396,8 +1396,6 @@ std::string SaveBall() {
 bool LoadBall(const std::string& state, bool momentum) {
     Obj ball = Ball(), controller = game::PlayerController();
     if (!ball || !controller || state.empty()) return false;
-    StartPractice();
-    if (!gPractice || !ApplyPractice()) return false;          // never move a ball whose run could still finish
     Vec3 at, linear, angular;
     Rot turn, control;
     struct Arm {
@@ -1412,13 +1410,14 @@ bool LoadBall(const std::string& state, bool momentum) {
     };
     std::vector<Arm> arms;
     std::vector<Camera> cameras;
+    bool hasL = false, hasR = false, bad = false;
     std::istringstream in(state);
     for (std::string line; std::getline(in, line);) {
         std::istringstream f(line);
         std::string tag;
         f >> tag;
-        if (tag == "L") f >> at.x >> at.y >> at.z;
-        else if (tag == "R") f >> turn.pitch >> turn.yaw >> turn.roll;
+        if (tag == "L") hasL = static_cast<bool>(f >> at.x >> at.y >> at.z);
+        else if (tag == "R") hasR = static_cast<bool>(f >> turn.pitch >> turn.yaw >> turn.roll);
         else if (tag == "V") f >> linear.x >> linear.y >> linear.z;
         else if (tag == "A") f >> angular.x >> angular.y >> angular.z;
         else if (tag == "C") f >> control.pitch >> control.yaw >> control.roll;
@@ -1432,6 +1431,16 @@ bool LoadBall(const std::string& state, bool momentum) {
             cameras.push_back(c);
         }
     }
+    // A state from Race::SaveBall: a place and a turn, every number finite (else nothing moves)
+    for (double v : {at.x, at.y, at.z, turn.pitch, turn.yaw, turn.roll, linear.x, linear.y, linear.z, angular.x, angular.y, angular.z,
+                     control.pitch, control.yaw, control.roll})
+        bad = bad || !std::isfinite(v);
+    if (!hasL || !hasR || bad) {
+        hostlog::Warn("race: LoadBall: not a saved ball state (it needs finite L and R lines, as SaveBall writes)");
+        return false;
+    }
+    StartPractice();
+    if (!gPractice || !ApplyPractice()) return false;          // never move a ball whose run could still finish
     const auto armComponents = Components(ball, "SpringArmComponent");
     gLagRestores.clear();
     for (Obj arm : armComponents) {                             // the camera jumps with the ball instead of trailing it

@@ -113,8 +113,11 @@ def add(path, tag, repo_name, folder="", release_files=None):
     min_host = meta.get("min_host", "")
     if folder and (not min_host or newer(PATH_MIN_HOST, min_host)):
         min_host = PATH_MIN_HOST        # an older host would download from the repo's root
+    plugin_id = meta.get("id", default_id)
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", plugin_id) or plugin_id == "cosmetics":
+        sys.exit(f"bad plugin id {plugin_id!r}: lower-case letters, digits, - and _ (and not 'cosmetics')")
     entry = {
-        "id": meta.get("id", default_id),
+        "id": plugin_id,
         "name": meta.get("name", folder.rpartition("/")[2] or repo.name),
         "description": meta.get("description", ""),
         "author": meta.get("author", ""),

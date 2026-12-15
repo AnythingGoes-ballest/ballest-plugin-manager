@@ -141,6 +141,8 @@ bool ReadFile(const std::wstring& path, std::string& out) {
 
 bool Exists(const std::wstring& path) { return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES; }
 
+constexpr int kMaxTimeoutMs = 1000;
+
 bool ReadManifest(const std::wstring& dir, const std::string& id, Plugin& p) {
     std::string text;
     if (!ReadFile(dir + L"\\info.toml", text)) return false;
@@ -165,7 +167,8 @@ bool ReadManifest(const std::wstring& dir, const std::string& id, Plugin& p) {
             if (std::string why; pluginnet::DomainAllowed(d, &why)) p.netDomains.push_back(d);
             else hostlog::Write("warn", id, "[net] domains: " + why + " is not a public host name; left out");
         }
-    if (kv.count("script.timeout")) p.timeoutMs = std::max(1, std::atoi(kv["script.timeout"].c_str()));
+    // (at most a second: a callback that runs on and on would freeze the game for as long as its budget)
+    if (kv.count("script.timeout")) p.timeoutMs = std::clamp(std::atoi(kv["script.timeout"].c_str()), 1, kMaxTimeoutMs);
     // The plugin's own icon, else the default one the plugin manager ships.
     const std::string icon = value("meta.icon", "icon.png");
     if (icon.find_first_of("/\\") == std::string::npos && Exists(dir + L"\\" + eng::Widen(icon)))
@@ -187,9 +190,9 @@ void LineCallback(asIScriptContext* ctx, void*) {
 
 // A stopped plugin's script never runs again this session, so nothing it put on screen would answer any more:
 // its windows and panels are hidden and its cursor request dropped, so nothing dead is left blocking clicks. What it
-// changed in the game through the host (the HUD hidden, a post-process filter, its editor and create page tabs) is
-// undone too, as when it is turned off, but at the end of the frame (UndoStopped): a plugin can be stopped in the middle
-// of a fault in host code, where more game calls are best not made.
+// changed in the game through the host (the HUD hidden, a post-process filter, its editor and create page tabs, its
+// shapes and camera, its ghosts) is undone too, as when it is turned off, but at the end of the frame (UndoStopped): a
+// plugin can be stopped in the middle of a fault in host code, where more game calls are best not made.
 void Stop(Plugin& p, const std::string& why) {
     p.running = false;
     p.status = why;
@@ -214,6 +217,10 @@ void UndoStopped() {
         postprocess::RemoveOwner(index);
         editor::RemoveOwner(index);
         createpage::RemoveOwner(index);
+        draw::RemoveOwner(index);       // its shapes, and the camera it took
+        screen::RemoveOwner(index);
+        replay::RemoveOwner(index);     // its ghosts (the race's own ghost session again)
+        race::RemoveOwner(index);
     }
 }
 
@@ -230,7 +237,10 @@ void Run(Plugin& p, asIScriptFunction* fn, const float* dt) {
     struct Running {                    // which plugin is running, for Current() and for a fault's blame
         int previous;
         explicit Running(int i) : previous(gRunning) { gRunning = i; }
-        ~Running() { gRunning = previous; }
+        ~Running() {
+            gRunning = previous;
+            if (previous < 0) editor::AfterCallback();     // an undo step it left open: closed before any other plugin runs
+        }
     } running(index);
     if (!gCrashNext.empty() && gCrashNext == p.id) {
         gCrashNext.clear();
@@ -322,12 +332,35 @@ void Start(size_t index) {
         builder.AddSectionFromMemory((p.id + "/" + file).c_str(), code.data(), static_cast<unsigned>(code.size()));
         sources.push_back(std::move(code));
     }
-    if (builder.BuildModule() < 0) {
+    // Building runs the globals' initializers: as the plugin's own code (an API called there, such as adding a toolbar
+    // button, is the plugin's, and is undone when it stops).
+    int built;
+    {
+        const int previous = gRunning;
+        gRunning = static_cast<int>(index);
+        built = builder.BuildModule();
+        gRunning = previous;
+    }
+    if (built < 0) {
         p.status = "error: does not compile (see log)";
         hostlog::Write("error", p.id, p.status);
         return;
     }
-    // Imported functions (from its dependencies' modules) are bound now that those modules exist.
+    // Imported functions are bound now that the modules they come from exist: only from the plugin's declared
+    // dependencies (a plugin it doesn't depend on can be stopped or reloaded under it), and never from an essential
+    // plugin (its functions run with its rights: the plugin manager's would install, remove and turn off plugins).
+    for (asUINT i = 0; i < m->GetImportedFunctionCount(); ++i) {
+        const std::string from = m->GetImportedFunctionSourceModule(i);
+        const Plugin* source = Loaded(from);
+        const bool declared = std::find(p.dependencies.begin(), p.dependencies.end(), from) != p.dependencies.end();
+        if (!declared || (source && source->essential && !p.essential)) {
+            p.status = "error: imports from \"" + from + "\"" + (declared ? ", whose functions can't be imported" : ", not one of its dependencies");
+            hostlog::Write("error", p.id, std::string("import ") + m->GetImportedFunctionDeclaration(i) + " from \"" + from + "\": " +
+                                              (declared ? "the plugin manager's functions can't be imported" : "list it in [meta] dependencies"));
+            hostlog::Write("error", p.id, p.status);
+            return;
+        }
+    }
     if (m->GetImportedFunctionCount() > 0 && m->BindAllImportedFunctions() < 0) {
         p.status = "error: an imported function was not found in its dependencies (see log)";
         for (asUINT i = 0; i < m->GetImportedFunctionCount(); ++i)
@@ -382,7 +415,8 @@ void LoadAll(const std::wstring& pluginsDir) {
             if (top && dir + L"\\" + name == cosmeticsDir) continue;
             Plugin p;
             if (!ReadManifest(dir + L"\\" + name, eng::Narrow(name.c_str(), static_cast<int>(name.size())), p)) continue;
-            if (std::any_of(gPlugins.begin(), gPlugins.end(), [&](const Plugin& q) { return q.id == p.id; })) {
+            // (ids compared ignoring case: Windows folders, and so storage files, are the same either way)
+            if (std::any_of(gPlugins.begin(), gPlugins.end(), [&](const Plugin& q) { return _stricmp(q.id.c_str(), p.id.c_str()) == 0; })) {
                 hostlog::Warn("plugins: " + p.id + " is in both the plugins folder and its cosmetics folder; the first is used");
                 continue;
             }

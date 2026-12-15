@@ -93,7 +93,11 @@ bool Plain(const std::string& s, const char* extra, size_t maxLength) {
         if (!std::isalnum(static_cast<unsigned char>(c)) && !std::strchr(extra, c)) return false;
     return true;
 }
-bool ValidId(const std::string& s) { return Plain(s, "-_", 64); }
+// A registry id: lower case only (Windows folders ignore case, so "Cosmetics" or "Grind-Timer" would be another
+// plugin's folder).
+bool ValidId(const std::string& s) {
+    return Plain(s, "-_", 64) && std::none_of(s.begin(), s.end(), [](char c) { return c >= 'A' && c <= 'Z'; });
+}
 bool ValidFile(const std::string& s) { return Plain(s, "-_.", 96) && s.find("..") == std::string::npos; }
 // A plugin's file: a name, or a path of up to three names separated by "/" (a plugin's assets in subfolders).
 bool ValidPluginFile(const std::string& s) {
@@ -553,7 +557,7 @@ void Install(const std::string& id) {
 
 void Remove(const std::string& id) {
     plugins::Info info;
-    if (!ValidId(id) || !plugins::Find(id, &info) || Pending(id) == "installing") return;
+    if (!Plain(id, "-_", 64) || !plugins::Find(id, &info) || Pending(id) == "installing") return;   // (a local plugin's folder may have capitals)
     if (info.essential) {
         gPending[id] = "error: cannot remove an essential plugin";
         return;
