@@ -183,7 +183,7 @@ string CurveInWorld(const string &in data, const string &in points, double x, do
     int n = Json::Count(points, "points");
     if (n < 2 || n != Json::Count(data, "points"))
         return "Editor::CurvePoints has " + n + " points, Editor::CurveData " + Json::Count(data, "points");
-    double p = pitch * Math::PI / 180, w = yaw * Math::PI / 180;
+    double p = pitch * 3.141592653589793 / 180, w = yaw * 3.141592653589793 / 180;
     double fx = Math::cos(p) * Math::cos(w), fy = Math::cos(p) * Math::sin(w), fz = Math::sin(p);   // the piece's forward
     array<string> c;
     for (int i = 0; i < n; i++)
