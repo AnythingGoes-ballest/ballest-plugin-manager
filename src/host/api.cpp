@@ -1988,15 +1988,23 @@ bool TracksRemoveTemporaryMap(const std::string& file) {
     plugins::GameWork work;
     return tracks::RemoveTemporaryMap(plugins::Current(), file);
 }
+// A path OwnFile refuses (outside the plugin's folder) says so in OpenState, as the host's other refusals do.
+constexpr char kNotOwnFile[] = "not a file in the plugin's own folder (a relative path, no '..')";
 int TracksInstallLocalMap(const std::string& file) {
     const std::wstring path = OwnFile(file);
-    if (path.empty()) return -1;
+    if (path.empty()) {
+        tracks::RefuseOpen(kNotOwnFile);
+        return -1;
+    }
     plugins::GameWork work;
     return tracks::InstallLocalMap(path);
 }
 int TracksInstallLocalMapAs(const std::string& file, const std::string& target) {
     const std::wstring path = OwnFile(file);
-    if (path.empty()) return -1;
+    if (path.empty()) {
+        tracks::RefuseOpen(kNotOwnFile);
+        return -1;
+    }
     plugins::GameWork work;
     return tracks::InstallLocalMapAs(path, eng::Widen(target));
 }
@@ -2545,17 +2553,31 @@ bool GhostsPlaceReplayBall(int id, double t) {
     gHeldReplays.erase(it);
     return false;
 }
-double GhostsReplayTime(int id) {
+// The calling plugin's held replay for a ball that still exists; an entry whose ball is gone (Draw::Remove, a new map)
+// is dropped here, so its time and name aren't read after the ball.
+const HeldReplay* LiveHeldReplay(int id) {
     auto it = gHeldReplays.find(id);
-    return it == gHeldReplays.end() || it->second.owner != plugins::Current() ? -1 : it->second.replay.time;
+    if (it == gHeldReplays.end() || it->second.owner != plugins::Current()) return nullptr;
+    if (draw::ActorOf(it->second.owner, id)) return &it->second;
+    gHeldReplays.erase(it);
+    return nullptr;
+}
+double GhostsReplayTime(int id) {
+    plugins::GameWork work;
+    const HeldReplay* held = LiveHeldReplay(id);
+    return held ? held->replay.time : -1;
 }
 std::string GhostsReplayName(int id) {
-    auto it = gHeldReplays.find(id);
-    return it == gHeldReplays.end() || it->second.owner != plugins::Current() ? "" : it->second.replay.name;
+    plugins::GameWork work;
+    const HeldReplay* held = LiveHeldReplay(id);
+    return held ? held->replay.name : "";
 }
 
-void RaceSetSplitReference(const std::string& key, const CScriptArray* splits, double total) {
-    splitref::Set(plugins::Current(), key, VectorOf<double>(splits), total);
+bool RaceSetSplitReference(const std::string& key, const CScriptArray* splits, double total) {
+    std::string error;
+    const bool ok = splitref::Set(plugins::Current(), key, VectorOf<double>(splits), total, &error);
+    if (!ok) hostlog::Write("warn", plugins::CurrentId(), "Race::SetSplitReference: " + error);
+    return ok;
 }
 void RaceClearSplitReference() { splitref::Clear(plugins::Current()); }
 bool RaceClearLocalRecord(const std::string& level) {
@@ -2641,7 +2663,7 @@ void RegisterSources() {
     Global("string WebTicket()", asFUNCTION(SteamWebTicket));
     e->SetDefaultNamespace("Race");
     Global("bool RunTainted(string &out why)", asFUNCTION(RaceRunTainted));
-    Global("void SetSplitReference(const string &in trackKey, const array<double>@ splits, double total)", asFUNCTION(RaceSetSplitReference));
+    Global("bool SetSplitReference(const string &in trackKey, const array<double>@ splits, double total)", asFUNCTION(RaceSetSplitReference));
     Global("void ClearSplitReference()", asFUNCTION(RaceClearSplitReference));
     Global("bool ClearLocalRecord(const string &in levelName)", asFUNCTION(RaceClearLocalRecord));
     Global("bool SuppressLocalRecords(const string &in levelName)", asFUNCTION(RaceSuppressLocalRecords));
