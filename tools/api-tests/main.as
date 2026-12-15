@@ -936,7 +936,10 @@ void RegisterCore()
         float x = -1, y = -1;
         bool got = Input::MousePosition(x, y);
         float wheel = Input::Wheel();
-        array<string> c = {Is(!got || (x > -100000 && x < 100000 && y > -100000 && y < 100000), "Input::MousePosition " + x + "," + y),
+        float sw = 0, sh = 0;
+        bool sized = UI::ScreenSize(sw, sh);
+        // True only over the game: inside the screen, from 0 to its size.
+        array<string> c = {Is(!got || (x >= 0 && y >= 0 && (!sized || (x < sw && y < sh))), "Input::MousePosition " + x + "," + y + " true outside the screen " + sw + "x" + sh),
                            Is(wheel == wheel && wheel > -1000 && wheel < 1000, "Input::Wheel " + wheel)};
         return All(c);
     });
@@ -1261,6 +1264,7 @@ void RegisterUi()
             return "no window";
         if (step == 0)
         {
+            uDrop.Changed();                            // nothing left over: from here only the player's pick counts
             uDrop.selected = 1;
             if (uDrop.selected != 1)
                 return "Dropdown.selected read back " + uDrop.selected;
@@ -1274,6 +1278,8 @@ void RegisterUi()
         {
             if (Elapsed() < 0.5)
                 return WAIT;
+            if (uDrop.Changed())
+                return "Dropdown.Changed true after setting Dropdown.selected from code";
             Console::Run("select apifirst 2");
             step = 2;
             return WAIT;
@@ -1285,6 +1291,8 @@ void RegisterUi()
             if (uDrop.selected != 2)
                 return "Dropdown.selected " + uDrop.selected + " after choosing the third";
             uDrop.ClearOptions();
+            if (uDrop.selected != -1)
+                return "Dropdown.selected " + uDrop.selected + " after ClearOptions (want -1)";
             uDrop.AddOption("api only");
             step = 3;
             return WAIT;
@@ -1297,6 +1305,7 @@ void RegisterUi()
         if (step == 0)
         {
             uCheck.SetColor(0.9f, 0.2f, 0.2f, 1);
+            uCheck.Changed();                           // nothing left over: from here only the click counts
             uCheck.checked = false;
             step = 1;
             return WAIT;
@@ -1305,6 +1314,8 @@ void RegisterUi()
         {
             if (Elapsed() < 0.5)
                 return WAIT;
+            if (uCheck.Changed())
+                return "CheckBox.Changed true after setting CheckBox.checked from code";
             Console::Run("click api check");
             step = 2;
             return WAIT;
@@ -1362,12 +1373,29 @@ void RegisterUi()
                 return Elapsed() > 3 ? "TextInput.Submit after setting TextInput.value was not submitted" : WAIT;
             if (uInput.text != "set words")
                 return "TextInput.text '" + uInput.text + "' after TextInput.value + TextInput.Submit";
-            uInput.Focus();
+            // clearOnSubmit: the box empties after a submit, and what's typed with it (the box has no focus here)
+            uInput.clearOnSubmit = true;
+            uInput.value = "cleared words";
+            uInput.Submit();
             step = 5;
             t0 = Host::Time();
             return WAIT;
         }
         if (step == 5)
+        {
+            if (!uInput.Submitted())
+                return Elapsed() > 3 ? "TextInput.Submit with clearOnSubmit was not submitted" : WAIT;
+            if (uInput.text != "cleared words")
+                return "TextInput.text '" + uInput.text + "' after a submit with clearOnSubmit";
+            if (uInput.typed != "")
+                return "TextInput.typed '" + uInput.typed + "' after a submit with clearOnSubmit (want empty)";
+            uInput.clearOnSubmit = false;
+            uInput.Focus();
+            step = 6;
+            t0 = Host::Time();
+            return WAIT;
+        }
+        if (step == 6)
         {
             // Keyboard focus needs the game's window to be the active one; without it, Focus() can't take effect.
             if (!uInput.focused && Elapsed() < 2)
@@ -1383,7 +1411,7 @@ void RegisterUi()
             return focused ? PASS : "SKIP: focus needs the game to be the active window (Focus() was called)";
         }
         return PASS;
-    }, 12);
+    }, 15);
     Add("ui", "UI text input clear button", "TextInput.clearButton,TextInput.Cleared", function() {
         // The x is clicked by the player; here: a box with one builds, and Cleared() stays false until it's clicked.
         if (step == 0)
@@ -1436,6 +1464,8 @@ void RegisterUi()
             uView = w.StartView();
             w.AddText("api second view", 14);
             w.SetScrolling(uView, true);
+            w.StartView();                              // a view that isn't shown: its text must not be on screen
+            w.AddText("api hidden view", 14);
             w.ShowView(uView);
             w.ClearView(uView);
             w.AddText("api second view", 14);        // refilled after clearing: the view shows what it has now
@@ -1455,6 +1485,7 @@ void RegisterUi()
         if (line == "")
             return WAIT;
         array<string> c = {Is(id1 > 0, "Window.StartView answered " + id1), Is(line.findFirst("text[api second view]") >= 0, "Window.ShowView: the shown view's text is not on screen"),
+                           Is(line.findFirst("text[api hidden view]") < 0, "Window.ShowView: a view that isn't shown has its text on screen"),
                            Is(uCard > 0 && !uCardWin.CardClicked(uCard) && !uCardWin.CardClicked(-1) && !uCardWin.CardClicked(9999), "Window.CardClicked of a card nobody clicked (card " + uCard + ")"),
                            Is(line.findFirst("text[api clickable card]") >= 0, "Window.StartCard(true): its text is not on screen"),
                            Is(line.findFirst("text[api card]") >= 0 && line.findFirst("text[api side]") >= 0 && line.findFirst("text[api header]") >= 0,
@@ -1462,9 +1493,16 @@ void RegisterUi()
         return All(c);
     });
     Add("ui", "UI window placement", "Window.SetRect,Window.SetScreenSize,Window.movable,UI::HasMovable,UI::ResetPositions,Window.DockInEditorDetails", function() {
+        // A window sized to the screen (fractions of it) can't be dragged, so it doesn't count for HasMovable.
+        UI::Window@ sized = UI::CreateWindow();
+        sized.SetScreenSize(0.5f, 0.4f);
+        sized.AddText("api sized window", 14);
+        sized.movable = true;
+        if (UI::HasMovable(ME))
+            return "UI::HasMovable true with only a screen-sized window (SetScreenSize) movable";
+        sized.visible = false;
         UI::Window@ w = UI::CreateWindow();
         w.SetRect(100, 100, 300, 120);
-        w.SetScreenSize(1920, 1080);
         w.AddText("api placed window", 14);
         w.movable = true;
         if (!w.movable)

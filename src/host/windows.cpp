@@ -521,9 +521,10 @@ void Build(Window& win) {
                 w::RoundCorners(box, 10);
                 const size_t ci = static_cast<size_t>(card);
                 eng::Call(box, "SetBrushColor", CardColorOf(win, ci));
-                const bool padded = ci < win.cardPadX.size() && win.cardPadX[ci] >= 0;
-                eng::Call(box, "SetPadding", padded ? w::Margin{win.cardPadX[ci], win.cardPadY[ci], win.cardPadX[ci], win.cardPadY[ci]}
-                                                    : w::Margin{14, 10, 14, 10});
+                // Each of the two paddings on its own: -1 (any negative) keeps that one's default, 14 across, 10 down.
+                const float padX = ci < win.cardPadX.size() && win.cardPadX[ci] >= 0 ? win.cardPadX[ci] : 14.0f;
+                const float padY = ci < win.cardPadY.size() && win.cardPadY[ci] >= 0 ? win.cardPadY[ci] : 10.0f;
+                eng::Call(box, "SetPadding", w::Margin{padX, padY, padX, padY});
                 w::AddChild(box, cardColumn);
                 Obj cardSlot = eng::Call(parent, "AddChildToVerticalBox", box).ReturnObj();
                 if (!cardSlot) return;
@@ -706,12 +707,19 @@ void Sync(Widget& item) {
                 w::SetTextColor(eng::Get(item.label), item.color);
                 item.colorDirty = false;
             }
-            // an icon button's picture is tinted by its text colour (SetTextColor), as the drawn icons are
-            if (item.colorDirty && item.kind == Kind::IconButton && item.shownText == item.text)
-                if (Obj image = eng::Get(item.iconPicture)) {
-                    eng::Call(image, "SetColorAndOpacity", item.color);
-                    item.colorDirty = false;
+            // An icon button's picture is tinted by its text colour (SetTextColor), and so are its drawn icons: each bar
+            // of play, pause and the arrows (a size box holding a filled border, widgets::Block) gets the new colour.
+            if (item.colorDirty && item.kind == Kind::IconButton && item.shownText == item.text) {
+                if (Obj image = eng::Get(item.iconPicture)) eng::Call(image, "SetColorAndOpacity", item.color);
+                for (const eng::Weak* drawn : {&item.iconA, &item.iconB, &item.iconC, &item.iconD}) {
+                    Obj box = eng::Get(*drawn);
+                    const int32_t n = box ? eng::Call(box, "GetChildrenCount").ReturnAs<int32_t>(0) : 0;
+                    for (int32_t i = 0; i < n; ++i)
+                        if (Obj bar = eng::Call(box, "GetChildAt", i).ReturnObj())
+                            if (Obj fill = eng::Call(bar, "GetChildAt", int32_t{0}).ReturnObj()) eng::Call(fill, "SetBrushColor", item.color);
                 }
+                item.colorDirty = false;
+            }
             if (item.text != item.shownText) {
                 if (item.kind == Kind::Button) {
                     w::SetText(eng::Get(item.label), item.text);
@@ -847,8 +855,16 @@ void Sync(Widget& item) {
                 if (!typed.empty()) {
                     item.submitted = typed;
                     item.submitPending = true;
-                    if (item.clearOnSubmit) w::SetText(main, "");
-                    else item.pendingValue = typed;             // kept, and shown again after a rebuild
+                    if (item.clearOnSubmit) {
+                        // Emptied: what's typed is empty too (an unfocused box isn't read again until it has focus),
+                        // and the x goes with the text.
+                        w::SetText(main, "");
+                        item.typed.clear();
+                        item.pendingValue.clear();
+                        if (Obj x = eng::Get(item.iconA)) w::SetVisibility(x, w::kCollapsed);
+                    } else {
+                        item.pendingValue = typed;              // kept, and shown again after a rebuild
+                    }
                 }
             }
             break;
@@ -991,9 +1007,12 @@ void ResetPositions(const std::string& pluginId) {
     }
 }
 
+// Only windows the player can really drag: a window sized to the screen (SetScreenSize) or docked in one of the game's
+// panels ignores `movable`, so it has no position to reset.
 bool HasMovable(const std::string& pluginId) {
     for (auto& win : gWindows)
-        if (win->movable && win->storageOwner == pluginId) return true;
+        if (win->movable && win->storageOwner == pluginId && win->dock == Dock::Screen && !(win->screenWidth > 0 && win->screenHeight > 0))
+            return true;
     return false;
 }
 
@@ -1343,6 +1362,12 @@ std::string Status() {
         s += std::string(s.empty() ? "" : " ") + "window=" + (eng::Get(win->host) ? (win->shownVisible ? "shown" : "hidden") : "absent");
         for (auto& item : win->items)
             if (!item->retired && item->kind == Kind::Text && item->visible && item->shownVisible) {     // on screen only
+                // A text in a view that isn't shown isn't on screen either (texts placed with AddTextAt and the
+                // sidebar's show with every view).
+                if (!item->placed && !item->inSidebar && item->row >= 0) {
+                    const int view = win->rowView[static_cast<size_t>(item->row)];
+                    if (view >= 0 && view != win->shownView) continue;
+                }
                 std::string text = item->text;
                 for (char& c : text)
                     if (c == '\n') c = '/';        // one log line per status

@@ -557,7 +557,8 @@ if (resetPositionButton.Clicked())
     UI::ResetPositions("grind-timer");
 
 == UI::HasMovable
-Whether a plugin has any window the player can drag.
+Whether a plugin has any window the player can drag: one with `movable` on that isn't sized to the screen
+(`SetScreenSize`) or docked in one of the game's panels, since those can't be dragged.
 --
 resetPositionButton.visible = UI::HasMovable(Settings::Plugin(i));
 
@@ -666,7 +667,8 @@ if (button.Clicked())
     panel.visible = !panel.visible;
 
 == UI::Panel.AddButton
-Adds a button at the bottom of the panel. It's the same type as a footer button.
+Adds a button to the panel's row of buttons, which sits under its title and above its lines. It's the same type as a
+footer button.
 --
 UI::FooterButton@ openButton = panel.AddButton("open");
 // later, in Update:
@@ -819,19 +821,22 @@ window.StartMain();
 window.AddText("settings", 28);
 
 == UI::Window.SetScreenSize
-Gives the window a fixed size as fractions of the screen. Without one, the window is as big as its contents.
+Gives the window a fixed size as fractions of the screen, centred on it. Without one, the window is as big as its
+contents. A window sized this way ignores `SetAnchor`, `SetPivot`, `SetOffset`, `SetRect` and `movable` (the player
+can't drag it).
 --
 window.SetScreenSize(0.8f, 0.85f);   // most of the screen, for a menu
 
 == UI::Window.SetRect
 Places the window at `x, y` from the top left of the screen and gives it a fixed size, all in the units of
 `SetOffset` and `Input::MousePosition`. On a window already on screen it moves and resizes it in place, so it can follow
-the mouse every frame. Requires host 0.13.0.
+the mouse every frame. The width and height are at least 1: a box can't be flipped by a negative size. Requires host
+0.13.0.
 --
-// a box from where the drag started to the mouse
+// a box from where the drag started to the mouse, whichever way it goes
 float mx, my;
 if (Input::MousePosition(mx, my))
-    box.SetRect(startX, startY, mx - startX, my - startY);
+    box.SetRect(mx < startX ? mx : startX, my < startY ? my : startY, float(Math::abs(mx - startX)), float(Math::abs(my - startY)));
 
 == UI::Window.StartView
 Starts a new view and returns its number. Widgets added afterwards belong to it. Only one view shows at a time,
@@ -1125,7 +1130,8 @@ nav.SetBackground(0.30f, 0.30f, 0.36f, 1);
 pauseButton.label = paused ? "start timer" : "pause timer";
 
 == UI::Button.icon
-**Write only.** An icon button's icon: `"play"` or `"pause"`.
+**Write only.** An icon button's icon, as `AddIconButton` takes it: a drawn `"play"`, `"pause"`, `"down"` or `"up"`, a
+picture file (a full path to a PNG) or game texture (`"/Game/..."`), or `""` for a plain button.
 --
 playButton.icon = paused ? "play" : "pause";
 
@@ -1162,7 +1168,7 @@ if (window.CardClicked(card))
 
 == UI::Window.SetCardStyle
 One card's own colour (alpha 0 for none: a row you can click that doesn't look like a card) and padding inside it
-(`-1` keeps the default 14 x 10). A see-through clickable card shows a faint box under the cursor. Requires host
+(`-1` for either keeps that one's default: 14 across, 10 down). A see-through clickable card shows a faint box under the cursor. Requires host
 0.33.0.
 --
 int title = window.StartCard(true);
@@ -1172,8 +1178,8 @@ window.EndCard();
 
 == UI::Button.SetIconFill
 With `true`, an icon button's picture covers the whole button: drawn at the button's `SetSize`, with no padding
-round it (without it, a picture is 60% of the button's height, in its middle). For swatches and thumbnails. Requires
-host 0.39.0.
+round it. It needs `SetSize`: without a size it does nothing. Without it, a picture sits in the button's middle, 60% of
+the button's height after `SetSize` or 20 pixels square before. For swatches and thumbnails. Requires host 0.39.0.
 --
 UI::Button@ swatch = window.AddIconButton("/Game/Some/Texture.Texture");
 swatch.SetSize(48, 30);
@@ -1273,7 +1279,7 @@ get them, and neither does `Input::Pressed`.
 
 == UI::TextInput.Submitted
 True once after the player presses Enter in the box, or after `Submit()`. Reading it clears it. The text is then in
-`text`.
+`text`. An empty box doesn't submit: Enter or `Submit()` there does nothing.
 --
 if (command.Submitted())
     Console::Run(command.text);
@@ -1309,7 +1315,7 @@ if (consoleNav.Clicked())
 }
 
 == UI::TextInput.Submit
-Submits what's typed in the box, as if the player had pressed Enter.
+Submits what's typed in the box, as if the player had pressed Enter (nothing, if the box is empty).
 --
 // A button next to the box does the same as Enter
 if (goButton.Clicked())
@@ -1404,7 +1410,8 @@ if (!Input::Down(Input::MouseLeft))
     SnapSelection();
 
 == Input::AnyPressed
-A key that went down this frame, or `Input::None`: for letting the player choose a key.
+A key that went down this frame, or `Input::None`: for letting the player choose a key. While the player types in a
+plugin's text box it is `Input::Escape` or `Input::None`, as for `Pressed`.
 --
 Input::Key k = Input::AnyPressed();
 if (k != Input::None)
@@ -1417,7 +1424,8 @@ hint.text = "save: " + Input::Name(saveKey);
 
 == Input::MousePosition
 Where the mouse is on the game's screen, from the top left, in the units windows are placed in (`Window.SetOffset`,
-`Window.SetRect`). Returns false when it isn't over the game. Requires host 0.13.0.
+`Window.SetRect`). Returns false when it isn't over the game: off its left or top edge, or at or past
+`UI::ScreenSize` on the right or bottom. Requires host 0.13.0.
 --
 float x, y;
 if (Input::MousePosition(x, y))
@@ -1703,7 +1711,7 @@ banner.visible = Race::IsPractice();
 The race HUD, as parts a plugin can move, resize, turn off or keep shown. A part is known by a key such as
 `PlayerUI/TimeGroup` (the timer and splits), `PlayerUI/WBP_InputVisualizer`, `RaceUI/WBP_Leaderboard_0`, or
 `Window/<plugin>/<n>` for plugins' windows on screen. The host keeps a layout in place while the game rebuilds and
-animates its HUD, until the plugin clears it.
+animates its HUD, until the plugin clears it or stops (then its layouts, tints, blink and editing go).
 
 == Hud::Elements
 The parts of the HUD on screen now; empty off a track. `Name`, `Label`, `Shown` and `ParentShown` answer about the
@@ -1738,7 +1746,9 @@ bool canEdit = Hud::Shown(key) || Hud::ParentShown(key);
 == Hud::SetLayout
 Moves a part by x, y pixels from where the game puts it, sizes it (1 = its own size) and sets its mode:
 `Hud::Normal`, `Hud::Off` (invisible, though the game still shows and hides it) or `Hud::On` (shown even when the game
-hides it). Kept until `ClearLayout`.
+hides it). `On` forces only the part's own visibility: a part inside something the game hides stays hidden with it
+(`Hud::ParentShown`). The size is kept between 0.1 and 10. Kept until `ClearLayout`, or until the plugin that set it
+last stops.
 --
 Hud::SetLayout("PlayerUI/TimeGroup", 300, 50, 1.4);
 Hud::SetLayout("RaceUI/WBP_Leaderboard_0", 0, 0, 1, Hud::Off);
@@ -1766,7 +1776,7 @@ such part.
 Hud::SetPartColor("PlayerUI/WBP_InputVisualizer", "Key_Jump", 1.0f, 0.1f, 0.1f, 0.85f);
 
 == Hud::ResetPartColor
-Gives the part back its own colour.
+Gives the part back its own colour. A plugin's tints are also given back when it stops.
 --
 Hud::ResetPartColor("PlayerUI/WBP_InputVisualizer", "Key_Jump");
 

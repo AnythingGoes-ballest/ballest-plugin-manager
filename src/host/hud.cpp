@@ -35,11 +35,13 @@ int gGeneration = -1;
 struct Layout {
     double x = 0, y = 0, scale = 1;
     int mode = kNormal;
+    int owner = -1;                             // the plugin that set it last (RemoveOwner clears it)
 };
 std::map<std::string, Layout> gLayouts;
 std::vector<std::string> gToRestore;            // cleared layouts whose element still shows them
 std::string gBlink;
 bool gEditing = false;
+int gBlinkOwner = -1, gEditingOwner = -1;       // the plugins that set them last
 
 // What the game had, before a layout changed it: kept per widget, and per slot (a widget moved to another slot has
 // other originals).
@@ -61,6 +63,7 @@ struct Tint {
     eng::Weak widget;
     int type = 0;                               // 0 border, 1 image, 2 text
     float original[4] = {}, applied[4] = {-1, -1, -1, -1};
+    int owner = -1;                             // the plugin that set it last (RemoveOwner gives the colour back)
 };
 std::vector<Tint> gTints;
 
@@ -361,8 +364,8 @@ std::vector<Element> Elements() {
     return out;
 }
 
-void SetLayout(const std::string& key, double x, double y, double scale, int mode) {
-    gLayouts[key] = Layout{x, y, std::clamp(scale, 0.1, 10.0), mode};
+void SetLayout(const std::string& key, double x, double y, double scale, int mode, int owner) {
+    gLayouts[key] = Layout{x, y, std::clamp(scale, 0.1, 10.0), mode, owner};
     gToRestore.erase(std::remove(gToRestore.begin(), gToRestore.end(), key), gToRestore.end());
 }
 
@@ -370,15 +373,19 @@ void ClearLayout(const std::string& key) {
     if (gLayouts.erase(key)) gToRestore.push_back(key);
 }
 
-void SetEditing(bool on) { gEditing = on; }
+void SetEditing(bool on, int owner) {
+    gEditing = on;
+    gEditingOwner = owner;
+}
 
-void SetBlink(const std::string& key) {
+void SetBlink(const std::string& key, int owner) {
+    gBlinkOwner = owner;
     if (key == gBlink) return;
     if (!gBlink.empty() && !gLayouts.count(gBlink)) gToRestore.push_back(gBlink);
     gBlink = key;
 }
 
-bool SetPartColor(const std::string& key, const std::string& part, float r, float g, float b, float a) {
+bool SetPartColor(const std::string& key, const std::string& part, float r, float g, float b, float a, int owner) {
     Obj widget = WidgetOf(key);
     Obj p = widget ? eng::ReadObj(widget, part) : nullptr;
     if (!p) return false;
@@ -407,6 +414,7 @@ bool SetPartColor(const std::string& key, const std::string& part, float r, floa
         gTints.push_back(t);
         it = gTints.end() - 1;
     }
+    it->owner = owner;
     const float want[4] = {r, g, b, a};
     if (std::memcmp(it->applied, want, sizeof want) == 0) return true;
     std::memcpy(it->applied, want, sizeof want);
@@ -927,6 +935,19 @@ void RemoveOwner(int owner) {
     FreezeBall(owner, false);
     RollCamera(owner, 0);
     MirrorSteering(owner, false);
+    // The layouts, tints, blink and editing it set last are the plugin's until it clears them: a plugin that stops
+    // leaves those parts to the game.
+    if (owner < 0) return;
+    std::vector<std::string> layouts;
+    for (const auto& [key, layout] : gLayouts)
+        if (layout.owner == owner) layouts.push_back(key);
+    for (const auto& key : layouts) ClearLayout(key);
+    std::vector<std::pair<std::string, std::string>> tints;
+    for (const auto& t : gTints)
+        if (t.owner == owner) tints.emplace_back(t.key, t.part);
+    for (const auto& [key, part] : tints) ResetPartColor(key, part);
+    if (gBlinkOwner == owner) SetBlink("");
+    if (gEditingOwner == owner) SetEditing(false);
 }
 
 }  // namespace hud

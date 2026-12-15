@@ -32,14 +32,15 @@ std::vector<Element> Elements();                // the race HUD on screen now; e
 
 constexpr int kNormal = 0, kOff = 1, kOn = 2;
 // A layout for an element, kept (and applied again whenever the game resets it) until cleared; x and y add to where
-// the game puts it, in pixels.
-void SetLayout(const std::string& key, double x, double y, double scale, int mode);
+// the game puts it, in pixels. `owner` is the plugin that set it last (-1: the test channel): RemoveOwner clears it,
+// as it does that plugin's tints, blink and editing.
+void SetLayout(const std::string& key, double x, double y, double scale, int mode, int owner = -1);
 void ClearLayout(const std::string& key);       // back to the game's own
-void SetEditing(bool on);                       // while on, elements laid out as off show faintly instead of not at all
-void SetBlink(const std::string& key);          // that element blinks (and shows even if the game hides it); "" none
+void SetEditing(bool on, int owner = -1);       // while on, elements laid out as off show faintly instead of not at all
+void SetBlink(const std::string& key, int owner = -1);     // that element blinks (and shows even if the game hides it); "" none
 // A named part of an element (a variable of its widget blueprint, e.g. the input display's "Key_Jump"), tinted;
 // ResetPartColor gives it back its own colour.
-bool SetPartColor(const std::string& key, const std::string& part, float r, float g, float b, float a);
+bool SetPartColor(const std::string& key, const std::string& part, float r, float g, float b, float a, int owner = -1);
 void ResetPartColor(const std::string& key, const std::string& part);
 
 // The game's whole race UI (WBP_RaceUIManager: the HUD, the header, leaderboard and the race's menus) hidden while any
