@@ -735,6 +735,24 @@
       }
     },
     {
+      "id": "map-progress",
+      "name": "Map Progress",
+      "description": "A compact race progress bar that follows a replay route and keeps progress through checkpoint respawns.",
+      "author": "Sky",
+      "repo": "YT-skyfall/ballest-map-progress",
+      "version": "0.1.3",
+      "commit": "c0f3de8b1483f4e954877f11b3adc247c8152ea1",
+      "min_host": "0.40.2",
+      "icon": "icon.png",
+      "dependencies": [],
+      "files": {
+        "info.toml": "ef5e099f0c0433e2be3d2b4dfaecf22856e73b31c445cf99fc11656246f48ac0",
+        "main.as": "b0a66d928b51dffb8310cd44b120c54b37f40158cf970b7de135e22de60bb03f",
+        "icon.png": "f91b7e3127b856633e55559c075de19e8f16a4400b459fff04e71c7693ba6b1d"
+      },
+      "category": "utilities"
+    },
+    {
       "id": "map-roulette",
       "name": "Map Roulette",
       "description": "Let a randomized roulette choose your next Ballest Workshop map.",
