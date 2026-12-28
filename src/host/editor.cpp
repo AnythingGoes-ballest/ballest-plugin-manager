@@ -103,6 +103,15 @@ Obj Pawn() {
 Obj Handler() { return eng::Get(gHandler); }
 
 std::vector<Obj> AllActors();
+// While a plugin's code runs: the listed actors, as a set and by id, made once until the pieces change (ListedNow).
+struct ListedCache {
+    std::vector<Obj> list;
+    std::unordered_set<Obj> actors;
+    std::unordered_map<int, Obj> byId;      // made on first need: an id's listed actor (the first, as the list has it)
+    bool byIdMade = false;
+};
+ListedCache* ListedNow();
+int IdOf(Obj actor);
 // --- piece ids ---------------------------------------------------------------------------------------------------
 // A piece's id is the object index of the first actor the host saw for it. Since the game's 0.4.3 update a piece's
 // actor doesn't last: a piece that is deselected goes dormant (its actor destroyed) and gets a new actor when it is
@@ -194,17 +203,28 @@ Obj Resolve(int id) {
         if (o && !eng::IsA(o, eng::Get(actorClass))) return nullptr;    // not an actor: no piece's id
         if (o && IdOf(o) != id) o = nullptr;                            // that object is another piece's now
     }
-    const std::vector<Obj> listed = AllActors();
-    if (o && eng::IsA(o, eng::Get(actorClass)) && std::find(listed.begin(), listed.end(), o) != listed.end())
+    // While a plugin's code runs, the list is looked at through a set made once until the pieces change: a selection
+    // of thousands of pieces looked each one up in the whole list (several seconds on a 9,000-piece map, #58).
+    ListedCache* cache = ListedNow();
+    const std::vector<Obj> listed = cache ? std::vector<Obj>{} : AllActors();
+    const bool isListed = o && (cache ? cache->actors.contains(o) : std::find(listed.begin(), listed.end(), o) != listed.end());
+    if (o && eng::IsA(o, eng::Get(actorClass)) && isListed)
         return o;                                                       // a placed piece, nothing else
     // Its actor is gone or no longer the piece's (the piece went dormant and has another now): the piece's listed
     // actor, found by its item (IdOf keeps it). Looked for before the pieces placed a moment ago, as a placed piece
     // that went dormant since is one of those (measured: its old actor stays, at the origin).
     auto known = gPieceIds.find(id);
     const bool byItem = known != gPieceIds.end() && known->second.hasGuid;
-    if (byItem)
+    if (byItem && cache) {
+        if (!cache->byIdMade) {
+            for (Obj a : cache->list) cache->byId.emplace(IdOf(a), a);
+            cache->byIdMade = true;
+        }
+        if (auto f = cache->byId.find(id); f != cache->byId.end() && eng::IsLive(f->second) && IdOf(f->second) == id) return f->second;
+    } else if (byItem) {
         for (Obj a : listed)
             if (IdOf(a) == id) return a;
+    }
     for (const JustPlaced& p : gJustPlaced)                             // or one a plugin placed a moment ago
         if (o && eng::Get(p.actor) == o) return o;
     if (!byItem) return nullptr;
@@ -251,24 +271,48 @@ std::vector<Obj> ObjArray(const uint8_t* tarray) {
 void MaterializeDormantItems();
 uint64_t gFrameNo = 0;                  // editor::Frame calls, for once-a-frame work
 bool gPiecesStale = false;              // the host changed the pieces this frame: the list is made again when read
+uint64_t gListVersion = 0;              // one more each time the pieces may have changed (ListedNow's cache)
+uint64_t gRecachedAt = ~0ull;
+bool gMaterializedThisFrame = false;
+bool ListWouldChange() {
+    return gRecachedAt != gFrameNo || gPiecesStale || gForceMaterialize || (!gMaterializedThisFrame && plugins::Current() >= 0);
+}
 std::vector<Obj> AllActors() {
     Obj handler = Handler();
     if (!handler) return {};
-    static uint64_t recachedAt = ~0ull;
-    static bool materializedThisFrame = false;
     const uint64_t frame = gFrameNo;
-    if (recachedAt != frame || gPiecesStale) {
-        recachedAt = frame;
+    if (gRecachedAt != frame || gPiecesStale) {
+        gRecachedAt = frame;
         gPiecesStale = false;
-        materializedThisFrame = false;
+        gMaterializedThisFrame = false;
+        ++gListVersion;
         eng::Call(handler, "GetAllActors", uint8_t{1}, uint8_t{1});
     }
-    if ((!materializedThisFrame && plugins::Current() >= 0) || gForceMaterialize) {
-        materializedThisFrame = true;
+    if ((!gMaterializedThisFrame && plugins::Current() >= 0) || gForceMaterialize) {
+        gMaterializedThisFrame = true;
         gForceMaterialize = false;
+        ++gListVersion;
         MaterializeDormantItems();
     }
     return eng::ReadObjArray(handler, "AllActors");
+}
+
+// Only while a plugin's code runs: then nothing but the host's own calls (which mark the list stale) and a console
+// command (PiecesChanged) changes the pieces. Outside it the game's own input and network steps can, so it isn't used.
+ListedCache* ListedNow() {
+    static ListedCache cache;
+    static uint64_t version = ~0ull;
+    static eng::Weak handler;
+    if (plugins::Current() < 0 || !Handler()) return nullptr;
+    if (version != gListVersion || ListWouldChange() || eng::Get(handler) != Handler()) {
+        cache.list = AllActors();
+        cache.actors = std::unordered_set<Obj>(cache.list.begin(), cache.list.end());
+        cache.byId.clear();
+        cache.byIdMade = false;
+        version = gListVersion;
+        handler = eng::MakeWeak(Handler());
+    }
+    return &cache;
 }
 
 // Every dormant item made an actor (the editor's own MaterializeItem), then the handler's list made again. Nothing
@@ -630,6 +674,7 @@ void CloseOpenStep(const char* why) {
 }
 void AfterPlugins() {
     CloseOpenStep("after its code ran");
+    ++gListVersion;                     // the game's own steps come before the plugins run again
     const ULONGLONG now = GetTickCount64();
     std::erase_if(gJustPlaced, [&](const JustPlaced& p) { return !eng::Get(p.actor) || now - p.at > 5000; });
 }
@@ -638,7 +683,10 @@ void CloseStepOf(int owner) {
     if (gStepDepth > 0 && gStepOwner == owner) CloseOpenStep("when the plugin stopped");
 }
 
-void PiecesChanged() { gPiecesStale = true; }
+void PiecesChanged() {
+    gPiecesStale = true;
+    ++gListVersion;
+}
 void BeforeHistoryWrite() { if (gStepDepth == 0) FlushHeldStep(); }
 
 void FlushHeldStep();
@@ -854,6 +902,7 @@ bool Undo() {
     FlushHeldStep();
     const bool ok = Handler() && eng::Call(Handler(), "Undo").Invoked();
     gPiecesStale = true;
+    ++gListVersion;
     return ok;
 }
 
@@ -892,6 +941,7 @@ void EndUndoStep() {
     if (--gStepDepth > 0) return;
     gStepOwner = -1;
     gPiecesStale = true;
+    ++gListVersion;
     if (gStepOpened && gStepPainted && Handler()) {
         // The game records a paint (Server_ApplyMaterial) one frame later, not inside the open step (measured on
         // 0.4.3: the step closed, then the paint's own entry a frame after, so one Ctrl+Z took back only the paint).
@@ -910,6 +960,7 @@ void FlushHeldStep() {
     gStepEndAt = 0;
     if (Obj handler = Handler()) eng::Call(handler, "EndHistoryIfOpened", uint8_t{1});
     gPiecesStale = true;
+    ++gListVersion;
 }
 eng::Obj OwnHandler() { return Handler(); }
 uintptr_t UndoOriginalRva(bool redo);
@@ -983,6 +1034,7 @@ PieceSnapshot SnapshotPieces() {
 void WakePieces(const PieceSnapshot* before) {
     // the handler's list first made again: a piece another player's step brought back isn't in it yet
     if (Obj h = Handler()) eng::Call(h, "GetAllActors", uint8_t{1}, uint8_t{1});
+    ++gListVersion;
     ++gWakeSteps;
     for (Obj a : AllActors()) {
         if (!a) continue;
@@ -1001,6 +1053,7 @@ bool Redo() {
     FlushHeldStep();
     const bool ok = Handler() && eng::Call(Handler(), "Redo").Invoked();
     gPiecesStale = true;
+    ++gListVersion;
     return ok;
 }
 
@@ -1907,6 +1960,7 @@ std::vector<int> PlacePieces(const std::vector<Spawn>& pieces, const std::vector
     }
     gPlacingForPlugin = false;
     gPiecesStale = true;
+    ++gListVersion;
     HoldRefreshes(false);
     if (!gNetworked)                                                // (SetMaterial isn't offered while editing together)
         for (size_t k = 0; k < actors.size(); ++k)
@@ -2064,6 +2118,7 @@ std::vector<int> SpawnPieces(const std::vector<Spawn>& pieces, bool drop, const 
     }
     const bool pasted = pieces.empty() || eng::Call(handler, "Paste", uint8_t{1}, uint8_t{0}, none).Invoked();
     gPiecesStale = true;
+    ++gListVersion;
     std::memcpy(slot, saved.data(), saved.size());
     // The paste leaves the new pieces selected, and the editor then builds its Details panel for all of them (every
     // material editor of every piece: a player's game made ~125,000 widgets for a 9-piece line, the lag after
@@ -2075,6 +2130,7 @@ std::vector<int> SpawnPieces(const std::vector<Spawn>& pieces, bool drop, const 
     if (!pasted) {
         if (opened) eng::Call(handler, "EndHistory");
     gPiecesStale = true;
+    ++gListVersion;
         hostlog::Warn("editor: the paste call failed");
         return made;
     }
@@ -2133,6 +2189,7 @@ std::vector<int> SpawnPieces(const std::vector<Spawn>& pieces, bool drop, const 
     }
     if (opened) eng::Call(handler, "EndHistory");
     gPiecesStale = true;
+    ++gListVersion;
     const double now = game::Seconds();
     char took[160];
     std::snprintf(took, sizeof took, "editor: SpawnPieces placed %zu pieces in %.0f ms (objects %d -> %d)", items.size(),
@@ -2286,6 +2343,7 @@ bool MoveSelection(const Vec3& by) {
     HoldRefreshes(false);
     if (began) eng::Call(handler, "CommitPropertyEditForSelection");
     gPiecesStale = true;
+    ++gListVersion;
     return ok;
 }
 
@@ -2327,6 +2385,7 @@ std::vector<int> DuplicateSelection() {
     if (opened) eng::Call(handler, "EndHistory");
     std::memcpy(slot, saved.data(), saved.size());
     gPiecesStale = true;
+    ++gListVersion;
     for (Obj a : AllActors())                                           // the paste leaves the copies selected
         if (!before.count(IdOf(a))) copies.push_back(IdOf(a));
     for (int id : copies) {                                             // not placements
@@ -2711,6 +2770,7 @@ void UndoHooked(Obj context, uint8_t* frame, void* result) {
     if (gHistoryRedirect && gHistoryRedirect(false)) return FinishSkippedCall(frame);
     const PieceSnapshot before = gAfterHistoryStep && gNetworked && !gJoiner ? SnapshotPieces() : PieceSnapshot{};
     gUndoOriginal(context, frame, result);
+    ++gListVersion;
     if (gAfterHistoryStep) gAfterHistoryStep(before);
 }
 void RedoHooked(Obj context, uint8_t* frame, void* result) {
@@ -2719,6 +2779,7 @@ void RedoHooked(Obj context, uint8_t* frame, void* result) {
     if (gHistoryRedirect && gHistoryRedirect(true)) return FinishSkippedCall(frame);
     const PieceSnapshot before = gAfterHistoryStep && gNetworked && !gJoiner ? SnapshotPieces() : PieceSnapshot{};
     gRedoOriginal(context, frame, result);
+    ++gListVersion;
     if (gAfterHistoryStep) gAfterHistoryStep(before);
 }
 

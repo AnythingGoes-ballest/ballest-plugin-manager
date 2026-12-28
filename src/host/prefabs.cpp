@@ -160,6 +160,9 @@ Reply Spawn(const std::string& name, std::vector<int>* made) {
     if (made) made->clear();
     if (!ValidName(name)) return {false, "not a prefab name (1 to 64 letters, digits, _ and -)"};
     if (!editor::Open()) return {false, "not in the track editor"};
+    // the game's own spawn fails inside an open step, selection or not ("The active editor changed while committing the
+    // previous selection", measured, #57)
+    if (editor::StepOpen()) return {false, "not inside an undo step: the game can't place a prefab in one (it is a step of its own)"};
     const std::vector<int> before = editor::Pieces();
     // the game's spawn grabs the new pieces one at a time and the UI rebuilds for the whole selection after each (a
     // 102-piece prefab: ~1M objects); held, it rebuilds once. Ended before the new pieces are listed: the editor pawn's

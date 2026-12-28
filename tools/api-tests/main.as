@@ -4035,6 +4035,30 @@ void RegisterEditor()
                            Is(Prefabs::Read("api_tests_copy") == "", "Prefabs::Read of a deleted prefab")};
         return All(c);
     });
+    // The game can't place a prefab inside an open undo step (#57): refused with a reason, and nothing is placed.
+    Add("editor", "Prefabs spawn refused inside an undo step", "Prefabs::Spawn,Editor::BeginUndoStep,Editor::EndUndoStep", function() {
+        array<int>@ pieces = Editor::Pieces();
+        array<int> two;
+        for (uint i = 0; i < pieces.length() && two.length() < 2; i++)
+            if (Editor::PieceClass(pieces[i]) != "MP_PlayerStart_C")
+                two.insertLast(pieces[i]);
+        Editor::Select(two);
+        string reply, spawned, r;
+        if (!Prefabs::Save("api_tests_step", true, reply))
+            return "Prefabs::Save false: " + reply;
+        uint count = Editor::Pieces().length();
+        if (!Editor::BeginUndoStep("api prefab step"))
+            return "Editor::BeginUndoStep false in the editor";
+        array<int>@ made = Prefabs::Spawn("api_tests_step", spawned);
+        Editor::EndUndoStep();
+        Prefabs::Delete("api_tests_step", r);
+        array<int> none;
+        Editor::Select(none);
+        array<string> c = {Is(made.length() == 0, "Prefabs::Spawn inside an undo step returned " + made.length() + " pieces"),
+                           Is(spawned.findFirst("undo step") >= 0, "Prefabs::Spawn inside an undo step says '" + spawned + "'"),
+                           Is(Editor::Pieces().length() == count, "Prefabs::Spawn inside an undo step left " + Editor::Pieces().length() + " pieces, want " + count)};
+        return All(c);
+    });
     // A window as a tab of its own in the editor's left panel: shut until opened, open after OpenTab.
     Add("editor", "Window as an editor tab", "UI::Window.DockInEditorTab,UI::Window.IsTabOpen,UI::Window.OpenTab", function() {
         if (step == 0)

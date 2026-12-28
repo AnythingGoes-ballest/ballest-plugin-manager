@@ -1336,6 +1336,44 @@ void WearPrefs(Obj ball, Obj sphere, bool menu) {
     on->prefs = gLocalPrefs;
 }
 
+// The laser death's look (the ball's DeathPresentation): the game keeps the materials of the ball's meshes
+// (MeshSnapshots), puts its burn on all of them, models' actors too, and puts them back after. Measured (#60): on a
+// model's DynamicMeshComponents it doesn't put them back, so a custom ball stayed charred after a reset.
+// (MeshSnapshots stays filled after, measured: it burns while the sphere wears the burn's own material.)
+bool Burning(Obj ball) {
+    Obj look = eng::FindProp(eng::ClassOf(ball), "DeathPresentation").size > 0 ? eng::ReadObj(ball, "DeathPresentation") : nullptr;
+    Obj burn = look && eng::IsLive(look) ? eng::ReadObj(look, "BurnMaterialInstance") : nullptr;
+    Obj sphere = burn ? eng::ReadObj(ball, "Sphere") : nullptr;
+    if (!sphere) return false;
+    Obj material = eng::Call(sphere, "GetMaterial", int32_t{0}).ReturnObj();
+    return material && (material == burn || FadeOriginal(ball, sphere, material) == burn);
+}
+std::vector<eng::Weak> gBurning;
+
+// While it burns nothing is put on over the burn; the models still move with the ball.
+void AnimateOnly(Obj actor, const Custom* ball, const Custom* hat) {
+    for (size_t i = 0; i < gModels.size(); ++i) {
+        ModelOn& m = gModels[i];
+        Obj component = eng::Get(m.component);
+        if (!component || eng::OuterOf(component) != actor || !m.built.Alive()) continue;
+        for (const Custom* c : {ball, hat, m.slot.empty() ? nullptr : WornExtra(m.slot)})
+            if (c && c->hasModel && c->id == m.id) {
+                models::Animate(c->model, m.built, actor, game::Seconds());
+                break;
+            }
+    }
+}
+
+// Every model on the ball taken off, to be built again with its own materials.
+void RemoveModelsOf(Obj actor) {
+    for (size_t i = gModels.size(); i-- > 0;) {
+        Obj component = eng::Get(gModels[i].component);
+        if (!component || eng::OuterOf(component) != actor) continue;
+        models::Destroy(gModels[i].built);
+        gModels.erase(gModels.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+}
+
 void Wear() {
     const Custom* ball = Worn(Kind::Ball);
     const Custom* hat = Worn(Kind::Hat);
@@ -1349,6 +1387,18 @@ void Wear() {
         if (!actor) continue;
         const bool menu = eng::ClassOf(actor) == menuClass;
         const bool local = !(menu && publicPreview);
+        if (!menu) {
+            const auto was = std::find_if(gBurning.begin(), gBurning.end(), [&](const eng::Weak& w) { return eng::Get(w) == actor; });
+            if (Burning(actor)) {
+                if (was == gBurning.end()) gBurning.push_back(eng::MakeWeak(actor));
+                AnimateOnly(actor, ball, hat);
+                continue;
+            }
+            if (was != gBurning.end()) {
+                gBurning.erase(was);
+                RemoveModelsOf(actor);
+            }
+        }
         // The camera fade (racing balls): its originals go back before the look changes and it takes new snapshots
         // after, with the models' actors (see FadeOf). Nothing is asked of it while the game's own look is worn. (The
         // local gloss / texture are part of the look: they change the basic material the fade copies.)
@@ -1421,6 +1471,7 @@ void Wear() {
         }
     }
     gFixMenuHat = false;
+    std::erase_if(gBurning, [](const eng::Weak& w) { return !eng::Get(w); });
     gFades.erase(std::remove_if(gFades.begin(), gFades.end(), [](const FadeState& f) { return !eng::Get(f.ball); }), gFades.end());
     gPrefsOn.erase(std::remove_if(gPrefsOn.begin(), gPrefsOn.end(), [](const PrefsOn& p) { return !eng::Get(p.ball); }), gPrefsOn.end());
     gForced.erase(std::remove_if(gForced.begin(), gForced.end(), [](const Forced& f) { return !eng::Get(f.ball); }), gForced.end());

@@ -3922,7 +3922,8 @@ if (!Prefabs::Save("my_ramp", false, reply))
 == Prefabs::Spawn
 Places a prefab in the editor as the game's `spawnprefab` does: in front of the camera, one step of the undo history,
 its pieces one group and selected. Answers the new pieces (none if it wasn't placed); `reply` is what the game said
-("Spawned prefab bench (28 items) in front of the camera."). Only in the track editor. Requires host 0.33.0.
+("Spawned prefab bench (28 items) in front of the camera."). Only in the track editor, and not between BeginUndoStep and
+EndUndoStep: the game can't place a prefab inside an open step (host 0.40.3 says so in `reply`). Requires host 0.33.0.
 --
 string reply;
 array<int>@ made = Prefabs::Spawn("bench", reply);

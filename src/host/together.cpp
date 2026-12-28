@@ -446,7 +446,10 @@ void RecacheClientPieces(Obj handler) {
     eng::Params p(eng::FunctionOn(handler, "GetAllActors"));
     p.SetArg(0, uint8_t{1});
     p.SetArg(1, uint8_t{0});
-    if (eng::Invoke(handler, p)) ++gRecached;
+    if (eng::Invoke(handler, p)) {
+        ++gRecached;
+        editor::PiecesChanged();        // the list Resolve keeps is made again
+    }
 }
 
 // The game's pieces replicate as a game's actors would (measured 2026-11-06, BP_Track_Short1_C): only within 15000 units

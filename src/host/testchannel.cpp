@@ -1911,6 +1911,16 @@ void Run(const std::string& cmd) {
              gFrameWaits.push_back({gHostFrames + std::max(1, std::atoi(Arg(a, 1).c_str())), c, Defer()});
          }},
         {"agentstate", [](const Args&, const std::string&) { Report("agentstate " + AgentState()); }},
+        {"burn", [](const Args& a, const std::string& c) {        // burn <seconds> | burn reset: the ball's laser-death look (no death)
+             eng::Obj ball = race::PlayedBallActor();
+             eng::Obj look = ball ? eng::ReadObj(ball, "DeathPresentation") : nullptr;
+             if (!look) return Report(c + " -> no ball");
+             if (Arg(a, 1) == "reset") return Report(c + (eng::Call(look, "ResetDeathPresentation").Invoked() ? " -> ok" : " -> failed"));
+             eng::Params p(eng::FunctionOn(look, "MulticastStartPresentation"));
+             p.Set("DurationSeconds", static_cast<float>(std::atof(Arg(a, 1).c_str())));
+             Report(c + (eng::Invoke(look, p) ? " -> ok, active " : " -> failed, active ") +
+                    (eng::Call(look, "IsDeathPresentationActive").ReturnBool() ? "1" : "0"));
+         }},
         {"jumpevent", [](const Args& a, const std::string& c) {   // jumpevent <n>: the ball's IA_Jump input event <n>, pressed
              Report(c + (JumpEvent(race::PlayedBallActor(), std::atoi(Arg(a, 1).c_str())) ? " -> ok" : " -> failed"));
          }},
