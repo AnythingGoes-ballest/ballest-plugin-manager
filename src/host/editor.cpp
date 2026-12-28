@@ -104,8 +104,10 @@ Obj Handler() { return eng::Get(gHandler); }
 
 std::vector<Obj> AllActors();
 // While a plugin's code runs: the listed actors, as a set and by id, made once until the pieces change (ListedNow).
+constexpr int kSetAfterLookups = 32;
 struct ListedCache {
     std::vector<Obj> list;
+    int lookups = 0;                    // since the list was made; the set is made at kSetAfterLookups
     std::unordered_set<Obj> actors;
     std::unordered_map<int, Obj> byId;      // made on first need: an id's listed actor (the first, as the list has it)
     bool byIdMade = false;
@@ -206,8 +208,10 @@ Obj Resolve(int id) {
     // While a plugin's code runs, the list is looked at through a set made once until the pieces change: a selection
     // of thousands of pieces looked each one up in the whole list (several seconds on a 9,000-piece map, #58).
     ListedCache* cache = ListedNow();
-    const std::vector<Obj> listed = cache ? std::vector<Obj>{} : AllActors();
-    const bool isListed = o && (cache ? cache->actors.contains(o) : std::find(listed.begin(), listed.end(), o) != listed.end());
+    const bool bySet = cache && cache->lookups >= kSetAfterLookups;
+    const std::vector<Obj> own = cache ? std::vector<Obj>{} : AllActors();
+    const std::vector<Obj>& listed = cache ? cache->list : own;
+    const bool isListed = o && (bySet ? cache->actors.contains(o) : std::find(listed.begin(), listed.end(), o) != listed.end());
     if (o && eng::IsA(o, eng::Get(actorClass)) && isListed)
         return o;                                                       // a placed piece, nothing else
     // Its actor is gone or no longer the piece's (the piece went dormant and has another now): the piece's listed
@@ -215,7 +219,7 @@ Obj Resolve(int id) {
     // that went dormant since is one of those (measured: its old actor stays, at the origin).
     auto known = gPieceIds.find(id);
     const bool byItem = known != gPieceIds.end() && known->second.hasGuid;
-    if (byItem && cache) {
+    if (byItem && bySet) {
         if (!cache->byIdMade) {
             for (Obj a : cache->list) cache->byId.emplace(IdOf(a), a);
             cache->byIdMade = true;
@@ -306,12 +310,15 @@ ListedCache* ListedNow() {
     if (plugins::Current() < 0 || !Handler()) return nullptr;
     if (version != gListVersion || ListWouldChange() || eng::Get(handler) != Handler()) {
         cache.list = AllActors();
-        cache.actors = std::unordered_set<Obj>(cache.list.begin(), cache.list.end());
+        cache.actors.clear();
         cache.byId.clear();
+        cache.lookups = 0;
         cache.byIdMade = false;
         version = gListVersion;
         handler = eng::MakeWeak(Handler());
     }
+    // The set costs more to make than a few searches of the list (measured: about 4 ms with 6,700 pieces).
+    if (++cache.lookups == kSetAfterLookups) cache.actors.insert(cache.list.begin(), cache.list.end());
     return &cache;
 }
 
