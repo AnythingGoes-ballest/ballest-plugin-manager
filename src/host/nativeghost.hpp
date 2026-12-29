@@ -11,6 +11,7 @@
 // Here the replay text comes from a plugin instead of Steam; everything after AcceptReplayJson is the game's.
 // Game thread only.
 #pragma once
+#include <functional>
 #include <string>
 
 namespace nativeghost {
@@ -29,6 +30,10 @@ std::string SessionDescription();       // for tests: the session's identity and
 // session; false with `error` if the game refused it.
 bool Load(const std::string& steamId, const std::string& replayJson, std::string* error);
 bool HasReplay(const std::string& steamId);
+// Hides the game's "Pre Patch" text on the name tags whose name `hide` picks, and shows it on the others (all with
+// nullptr). By opacity: the game itself decides when the text is on.
+void HidePrePatch(const std::function<bool(const std::string& name)>& hide);
+bool HasRecord(const std::string& steamId);         // in the session, its replay loaded or still loading
 double ReplayDuration(const std::string& steamId); // -1 without a loaded replay
 // The game has parsed it (record LoadState Ready with a replay): AcceptReplayJson only queues the parse (measured: the
 // follow camera refuses a ghost that isn't ready, so replay mode has to wait for this).

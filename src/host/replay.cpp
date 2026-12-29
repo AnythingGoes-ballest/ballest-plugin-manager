@@ -53,30 +53,40 @@ double gSimTime = 0, gSimLength = 30;
 struct GroupGhost {
     std::string id, name;
     double duration = -1;
+    bool hostRecorded = false;
 };
 struct GhostGroup {
     int owner = -1, generation = -1;
     bool prepared = false, started = false;
     std::vector<GroupGhost> ghosts;
-    std::string ownId, ownReplay;
-    int ownVisibility = 0;
 };
 GhostGroup gGroup;
+// The race's own ghost a plugin's ghosts replaced, as the kept run closest to it in length. Kept after it's put back:
+// the game parses it over the next frames, and until then its length can't be read again.
+struct OwnGhost {
+    std::string id, replay;
+    double off = 0;                             // how far off that run's length is, in seconds
+    int visibility = 0, generation = -1;
+};
+OwnGhost gOwn;
+// The own ghost is often the attempt the player just restarted, which isn't in the save. The game's clock for it and
+// the host's for the kept run stop up to a frame or two apart.
+constexpr double kSameRun = 0.01, kNearRun = 0.1;
 std::map<int, std::string> gGroupErrors;
 
 void ClearGroup(bool closeSession, bool restoreRace = false) {
     const bool onSameMap = gGroup.owner >= 0 && gGroup.generation == game::Generation();
-    const std::string ownId = gGroup.ownId, ownReplay = gGroup.ownReplay;
-    const int ownVisibility = gGroup.ownVisibility;
+    if (gGroup.started && onSameMap) nativeghost::HidePrePatch(nullptr);
     if (closeSession && onSameMap) nativeghost::CloseSession();
     gGroup = {};
     if (restoreRace && onSameMap) {
         leaderboard::RestoreRaceSession();
-        if (!ownId.empty() && !ownReplay.empty()) {
+        // A run that is a frame or so off could be another one, so it only fills in for a ghost the game didn't reload.
+        if (gOwn.generation == game::Generation() && !gOwn.replay.empty() && (gOwn.off < kSameRun || !nativeghost::HasRecord(gOwn.id))) {
             std::string error;
-            if (!nativeghost::Load(ownId, ownReplay, &error))
+            if (!nativeghost::Load(gOwn.id, gOwn.replay, &error))
                 hostlog::Warn("multi-ghost replay: the race's previous own ghost wasn't restored: " + error);
-            else nativeghost::Select(ownId, ownVisibility, nullptr);
+            else nativeghost::Select(gOwn.id, gOwn.visibility, nullptr);
         }
     }
 }
@@ -511,6 +521,16 @@ void Frame(float dt) {
     // corresponding tags, as the existing single-replay path does for the watched ghost.
     if (gGroup.started && gGroup.generation == game::Generation())
         for (const GroupGhost& ghost : gGroup.ghosts) nativeghost::NameWatchedTag(ghost.id, ghost.name);
+    if (gGroup.started && gGroup.generation == game::Generation())
+        nativeghost::HidePrePatch([](const std::string& name) {
+            bool any = false;
+            for (const GroupGhost& ghost : gGroup.ghosts) {
+                if (ghost.name != name) continue;
+                if (!ghost.hostRecorded) return false;      // (two ghosts of one name: only if it holds for both)
+                any = true;
+            }
+            return any;
+        });
 
     // A replay is on while the game's replay camera follows a ghost; our free camera may be the view target.
     Obj viewTarget = ViewTarget();
@@ -615,7 +635,34 @@ bool PrepareGhosts(int owner, const std::vector<std::string>& names, const std::
             !ghostdata::Parse(recordings[i], &parsed, &error) || parsed.samples.size() < 2 || parsed.time <= 0 || parsed.time > 3600)
             return GroupError(owner, "invalid ghost recording " + std::to_string(i + 1) + (error.empty() ? "" : ": " + error));
         // Values 2-5 are not valid public individual Steam IDs, so these synthetic records cannot name real people.
-        ghosts.push_back({std::to_string(2 + i), names[i], parsed.time});
+        ghosts.push_back({std::to_string(2 + i), names[i], parsed.time, runs::HostRecorded(recordings[i])});
+    }
+
+    // OpenAsLocal replaces the race's session. Preserve an in-memory own ghost that may not have reached the save
+    // yet (the attempt that just ended): the kept run of this track closest to it in length. Saved personal bests are
+    // otherwise reloaded normally. Our own ghosts still in the session, or the race's own put back a moment ago and
+    // still loading: the one known from before stays.
+    const uint64_t ownSteamId = steam::OwnSteamId();
+    const std::string own = ownSteamId ? std::to_string(ownSteamId) : std::string();
+    const bool known = gOwn.generation == game::Generation() && gOwn.id == own;
+    const double ownDuration = own.empty() || gGroup.prepared ? -1 : nativeghost::ReplayDuration(own);
+    if (!known || (!gGroup.prepared && (ownDuration > 0 || !nativeghost::HasRecord(own)))) {
+        gOwn = {own, "", kNearRun, 0, game::Generation()};
+        int nearest = -1;
+        for (int i = 0; ownDuration > 0 && i < runs::Count(); ++i) {
+            if (runs::TrackKey(i) != race::CurrentTrack().key) continue;
+            const double off = std::fabs(runs::Time(i) - ownDuration);
+            if (off >= gOwn.off) continue;
+            gOwn.off = off;
+            nearest = i;
+        }
+        if (nearest >= 0) {
+            gOwn.replay = runs::ReplayText(nearest);
+            gOwn.visibility = nativeghost::Override(own);
+        }
+        if (ownDuration > 0)
+            hostlog::Info("multi-ghost replay: the race's own ghost is " + std::to_string(ownDuration) + " s, " +
+                          (nearest < 0 ? std::string("no kept run is close") : "the closest kept run is " + std::to_string(gOwn.off) + " s off"));
     }
 
     if (gGroup.prepared) ClearGroup(true);
@@ -623,24 +670,6 @@ bool PrepareGhosts(int owner, const std::vector<std::string>& names, const std::
     gGroup.generation = game::Generation();
     gGroup.ghosts = std::move(ghosts);
     gGroupErrors.erase(owner);
-
-    // OpenAsLocal replaces the race's session. Preserve an in-memory own ghost that may not have reached the save
-    // yet (for example the run that just finished): only accept the newest kept run when its track and duration
-    // match the record currently in the race's session. Saved personal bests are otherwise reloaded normally.
-    const uint64_t own = steam::OwnSteamId();
-    gGroup.ownId = own ? std::to_string(own) : std::string();
-    const double ownDuration = gGroup.ownId.empty() ? -1 : nativeghost::ReplayDuration(gGroup.ownId);
-    for (int i = 0; ownDuration > 0 && i < runs::Count(); ++i) {
-        if (runs::TrackKey(i) != race::CurrentTrack().key) continue;
-        const std::string replay = runs::ReplayText(i);
-        ghostdata::Replay parsed;
-        std::string why;
-        if (ghostdata::Parse(replay, &parsed, &why) && std::fabs(parsed.time - ownDuration) < 0.01) {
-            gGroup.ownReplay = replay;
-            gGroup.ownVisibility = nativeghost::Override(gGroup.ownId);
-            break;
-        }
-    }
 
     std::string error;
     // The session's local identity is deliberately not one of the loaded ghosts: no participant is treated as the

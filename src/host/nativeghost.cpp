@@ -376,6 +376,14 @@ bool HasReplay(const std::string& steamId) {
     return key && Record(sub, key, &rec) && rec[0x91];
 }
 
+bool HasRecord(const std::string& steamId) {
+    Obj sub = Subsystem();
+    if (!CurrentSession(sub)) return false;
+    const uint8_t* key = KeyOf(sub, steamId, nullptr);
+    std::array<uint8_t, kRecordSize> rec{};
+    return key && Record(sub, key, &rec) && rec[0x90];
+}
+
 double ReplayDuration(const std::string& steamId) {
     Obj sub = Subsystem();
     if (!CurrentSession(sub)) return -1;
@@ -752,6 +760,14 @@ std::string RenameTags(const std::string& from, const std::string& to) {
     return std::to_string(renamed) + " of " + std::to_string(n) + " tags renamed";
 }
 
+// Whether a name tag shows the game's "Pre Patch" text (0 visible, 3 and 4 visible but not clickable).
+bool PrePatchShown(Obj tag) {
+    Obj label = eng::ReadObj(tag, "PrePatchWidget");
+    uint8_t visibility = 1;
+    if (!label || !eng::ReadBytes(label, "Visibility", &visibility, 1)) return false;
+    return visibility != 1 && visibility != 2 && eng::Call(label, "GetRenderOpacity").ReturnAs<float>(1.0f) > 0;
+}
+
 std::string NameTags() {
     std::string s;
     Obj cls = eng::FindClass("BallestGhostTagWidget");
@@ -761,7 +777,7 @@ std::string NameTags() {
         if (!eng::IsA(o, cls) || eng::IsDefaultObject(o)) return true;
         Obj text = eng::ReadObj(o, "NameText");
         const bool shown = eng::Call(o, "IsVisible").ReturnBool();
-        s += " [" + (text ? ui::widgets::ReadText(text) : std::string("?")) + (shown ? " shown" : " hidden") + "]";
+        s += " [" + (text ? ui::widgets::ReadText(text) : std::string("?")) + (shown ? " shown" : " hidden") + (PrePatchShown(o) ? ", pre patch" : "") + "]";
         ++n;
         return true;
     });
@@ -770,6 +786,19 @@ std::string NameTags() {
 }  // namespace nativeghost
 
 namespace nativeghost {
+void HidePrePatch(const std::function<bool(const std::string&)>& hide) {
+    Obj sub = Subsystem();
+    Obj canvas = sub ? eng::ReadObj(sub, "LabelCanvas") : nullptr;
+    if (!canvas) return;
+    for (Obj tag : eng::ReadObjArray(canvas, "WidgetTagPool")) {
+        Obj label = tag ? eng::ReadObj(tag, "PrePatchWidget") : nullptr;
+        Obj text = label ? eng::ReadObj(tag, "NameText") : nullptr;
+        if (!text) continue;
+        const float want = hide && hide(ui::widgets::ReadText(text)) ? 0.0f : 1.0f;
+        if (eng::Call(label, "GetRenderOpacity").ReturnAs<float>(1.0f) != want) eng::Call(label, "SetRenderOpacity", want);
+    }
+}
+
 // The watched ghost's name tag in replay mode. Its record is the session's own (the replay camera's rule), so the
 // game names it after the local player (measured: record Username "AnythingGoes" for a replay whose username was
 // another's; the label canvas sets that name on its BallestGhostTagWidget again every few frames, measured: a

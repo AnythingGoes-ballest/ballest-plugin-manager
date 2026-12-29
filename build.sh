@@ -18,9 +18,10 @@ if [ ! -f build/as/.done ]; then
   touch build/as/.done
 fi
 rm -f build/host/*.o                  # no stale objects from renamed or removed sources
-for f in src/host/*.cpp src/proxy/exports.cpp; do
-  $CXX $FLAGS -c "$f" -o build/host/$(basename "$f" .cpp).o
-done
+# Up to 8 files at a time (JOBS to change it); any that fails fails the build.
+export CXX FLAGS
+printf '%s\0' src/host/*.cpp src/proxy/exports.cpp |
+  xargs -0 -n 1 -P "${JOBS:-8}" bash -c '$CXX $FLAGS -c "$1" -o "build/host/$(basename "$1" .cpp).o"' _
 $CXX -c src/proxy/exports.S -o build/host/exports_stubs.o
 $CXX -shared -static -o build/version.sym.dll build/host/*.o build/as/*.o src/proxy/version.def -lkernel32 -luser32 -lws2_32 -lshell32 -lole32 -luuid -lwindowscodecs -lbcrypt
 tools/llvm-mingw/bin/llvm-strip -o build/version.dll build/version.sym.dll

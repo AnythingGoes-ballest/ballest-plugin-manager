@@ -2413,6 +2413,11 @@ This function only prepares native ghosts. It is refused while the leaderboard's
 leaderboard will not take over a prepared plugin group. The plugin owns its camera, HUD and rules, and should call
 `Replay::StopGhosts()` before leaving the presentation. While the ghosts are prepared, a run the player races doesn't
 go to any leaderboard (host 0.40.2 and newer).
+
+The game marks a recording it finds none of its own capture data in as "pre patch" on the ghost's name tag. From host
+0.40.6 that text is hidden here for recordings the host made itself (their JSON has `"recordedBy":
+"ballest-plugin-manager"`, so keep it when passing one on). Recordings made with an older host, and the game's own old
+ones, still show it.
 --
 array<string> names = {"Ada", "Ben"};
 array<string> recordings = {adaReplay, benReplay};

@@ -289,7 +289,7 @@ std::string RunJson(double time) {
            "],\"elapsedTime\":[" + times + "],\"rotation\":[" + rotations + "],\"accessoryGhostMaterial\":" + Quote(look.accessoryGhost) +
            ",\"ghostSkinMaterial\":" + Quote(look.ghostSkin) + ",\"timestamp\":" + Quote(stamp) + ",\"velocities\":[" + velocities +
            "],\"controlRotations\":[" + controls + "],\"?CheckpointSplits\":[],\"steamId\":{\"result\":" + look.steamId +
-           "},\"?SpecialSkinClass\":" + Quote(look.special) + ",\"ballerSkinPrefs\":" + look.prefs + "}";
+           "},\"?SpecialSkinClass\":" + Quote(look.special) + ",\"ballerSkinPrefs\":" + look.prefs + ",\"" + kRecorderField + "\":" + Quote(kRecorder) + "}";
 }
 
 void Begin(int runId) {
@@ -439,6 +439,16 @@ void SetPinned(int i, bool pinned) {
 }
 
 double Elapsed() { return gRecording ? gNow : -1; }
+
+bool HostRecorded(const std::string& json) {
+    // "recordedBy" : "ballest-plugin-manager", however a plugin that passed it on spaced it
+    const std::string key = std::string("\"") + kRecorderField + "\"";
+    size_t at = json.rfind(key);
+    if (at == std::string::npos) return false;
+    at = json.find_first_not_of(" \t\r\n:", at + key.size());
+    const std::string value = std::string("\"") + kRecorder + "\"";
+    return at != std::string::npos && json.compare(at, value.size(), value) == 0;
+}
 
 std::string ReplayText(int i) {
     Load();
