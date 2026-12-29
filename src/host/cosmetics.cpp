@@ -664,6 +664,7 @@ struct Replaced {
     double scale[3] = {1, 1, 1};                    // hats: the slot's own scale
     eng::Weak worn{};                               // hats: the mesh the host put on the slot (none for a model-only hat)
     eng::Weak dragged{};                            // the menu ball: what its drag turned before (see DragTurns)
+    bool sphereCovered = false;                     // a racing ball: hidden under our cover (see Cover)
 };
 std::vector<Replaced> gReplaced;
 std::vector<eng::Weak> gBalls, gExplosions;
@@ -861,7 +862,50 @@ void DragTurns(Obj ball, Obj sphere, Replaced* r) {
     SetObject(ball, "Sphere Component", sphere);
 }
 
-void WearBall(Obj ball, Obj sphere, const Custom* custom) {
+// A racing ball's custom look is on a sphere of its own over the ball's (a cover), and the ball's own is hidden, as the
+// game does for a skin with an actor of its own. Measured (#60): with Unreal's sphere as the ball's own mesh, the goal
+// counted the ball 26 units later than with the game's (9 ms at 2,900 cm/s, and never for a ring close to a wall). The
+// game's own mesh maps a texture differently, so the custom look needs Unreal's.
+struct Cover {
+    eng::Weak component, actor;
+};
+std::vector<Cover> gCovers;
+
+Obj CoverOf(Obj sphere) {
+    for (const auto& c : gCovers)
+        if (eng::Get(c.component) == sphere) return eng::Get(c.actor);
+    return nullptr;
+}
+
+template <typename Which>
+void RemoveCovers(Which which) {
+    std::erase_if(gCovers, [&](const Cover& c) {
+        if (!which(eng::Get(c.component))) return false;
+        if (Obj actor = eng::Get(c.actor)) eng::Call(actor, "K2_DestroyActor");
+        return true;
+    });
+}
+
+// The cover in this material on the racing ball's sphere. False when it can't be made (then the sphere shows the look).
+bool PutCover(Obj ball, Obj sphere, Obj wanted) {
+    if (Obj actor = CoverOf(sphere)) {
+        Obj component = eng::ReadObj(actor, "StaticMeshComponent");
+        Obj material = component ? eng::Call(component, "GetMaterial", int32_t{0}).ReturnObj() : nullptr;
+        if (material && (material == wanted || FadeOriginal(ball, component, material) == wanted)) return true;
+    }
+    RemoveCovers([&](Obj component) { return component == sphere; });
+    static double failedAt = -10;                    // not tried every frame
+    if (game::Seconds() >= failedAt && game::Seconds() - failedAt < 5) return false;
+    if (Obj actor = models::SpawnCover(sphere, Sphere(), wanted)) {
+        gCovers.push_back({eng::MakeWeak(sphere), eng::MakeWeak(actor)});
+        return true;
+    }
+    failedAt = game::Seconds();
+    hostlog::Warn("cosmetics: no cover for the racing ball; its own sphere shows the custom look");
+    return false;
+}
+
+void WearBall(Obj ball, Obj sphere, const Custom* custom, bool menu) {
     Obj skinActor = eng::ReadObj(ball, "CustomSkinChild");
     if (skinActor && !eng::IsLive(skinActor)) skinActor = nullptr;
     Obj material = eng::Call(sphere, "GetMaterial", int32_t{0}).ReturnObj();
@@ -873,7 +917,6 @@ void WearBall(Obj ball, Obj sphere, const Custom* custom) {
         const bool sphereShown = eng::Call(sphere, "IsVisible").ReturnBool();
         const bool skinShown = skinActor && !Hidden(skinActor);
         DragTurns(ball, sphere, r);                 // also after the game points it elsewhere again (a page preview)
-        if (material == wanted && mesh == Sphere() && sphereShown && !skinShown) return;
         if (!r) {                                    // the game's own look, to put back later
             bool hiddenInGame = false, visible = true;
             eng::ReadBool(sphere, "bHiddenInGame", &hiddenInGame);
@@ -888,13 +931,22 @@ void WearBall(Obj ball, Obj sphere, const Custom* custom) {
             eng::Call(skinActor, "SetActorHiddenInGame", uint8_t{1});
             r->skinActor = eng::MakeWeak(skinActor);
         }
+        if (!menu && PutCover(ball, sphere, wanted)) {
+            if (sphereShown) {
+                eng::Call(sphere, "SetHiddenInGame", uint8_t{1}, uint8_t{0});
+                r->sphereCovered = true;
+            }
+            return;
+        }
         if (!sphereShown) {                          // measured: the racing ball's sphere is hidden in game
             eng::Call(sphere, "SetHiddenInGame", uint8_t{0}, uint8_t{0});
             eng::Call(sphere, "SetVisibility", uint8_t{1}, uint8_t{0});
         }
         if (material != wanted) eng::Call(sphere, "SetMaterial", int32_t{0}, wanted);
-        if (Obj plain = Sphere(); plain && mesh != plain) eng::Call(sphere, "SetStaticMesh", plain);
+        if (Obj plain = menu ? Sphere() : nullptr; plain && mesh != plain) eng::Call(sphere, "SetStaticMesh", plain);
     } else if (r) {
+        RemoveCovers([&](Obj component) { return component == sphere; });
+        if (r->sphereCovered && !r->sphereHiddenInGame) eng::Call(sphere, "SetHiddenInGame", uint8_t{0}, uint8_t{0});
         if (IsCustomMaterial(material))              // otherwise the game has put its own on since
             if (Obj original = eng::Get(r->material)) eng::Call(sphere, "SetMaterial", int32_t{0}, original);
         if (mesh == Sphere())
@@ -928,6 +980,10 @@ std::vector<Obj> ModelActorsOn(Obj ball) {
         Obj component = eng::Get(m.component);
         if (!component || eng::OuterOf(component) != ball) continue;
         for (Obj actor : models::Actors(m.built)) out.push_back(actor);
+    }
+    for (const auto& c : gCovers) {
+        Obj component = eng::Get(c.component), actor = eng::Get(c.actor);
+        if (component && actor && eng::OuterOf(component) == ball) out.push_back(actor);
     }
     return out;
 }
@@ -1366,6 +1422,7 @@ void AnimateOnly(Obj actor, const Custom* ball, const Custom* hat) {
 
 // Every model on the ball taken off, to be built again with its own materials.
 void RemoveModelsOf(Obj actor) {
+    RemoveCovers([&](Obj component) { return component && eng::OuterOf(component) == actor; });
     for (size_t i = gModels.size(); i-- > 0;) {
         Obj component = eng::Get(gModels[i].component);
         if (!component || eng::OuterOf(component) != actor) continue;
@@ -1429,7 +1486,7 @@ void Wear() {
                     if (Obj own = PublicChoice(actor, menu, 0); own && !WearsSkin(actor, sphere, own, menu)) PutSkin(actor, sphere, own, menu);
                 }
                 const Custom* custom = local ? ball : nullptr;
-                WearBall(actor, sphere, custom);
+                WearBall(actor, sphere, custom, menu);
                 if (local && !custom && !(menu && PageShown(eng::Get(gPage)))) WearPrefs(actor, sphere, menu);
                 if (custom && custom->hasModel) WearModel(sphere, custom, actor);
                 else RemoveModel(sphere);
@@ -1475,7 +1532,8 @@ void Wear() {
     gFades.erase(std::remove_if(gFades.begin(), gFades.end(), [](const FadeState& f) { return !eng::Get(f.ball); }), gFades.end());
     gPrefsOn.erase(std::remove_if(gPrefsOn.begin(), gPrefsOn.end(), [](const PrefsOn& p) { return !eng::Get(p.ball); }), gPrefsOn.end());
     gForced.erase(std::remove_if(gForced.begin(), gForced.end(), [](const Forced& f) { return !eng::Get(f.ball); }), gForced.end());
-    for (size_t i = gModels.size(); i-- > 0;)          // balls gone with their map
+    RemoveCovers([](Obj component) { return !component; });     // balls gone with their map
+    for (size_t i = gModels.size(); i-- > 0;)
         if (!eng::Get(gModels[i].component)) {
             models::Destroy(gModels[i].built);
             gModels.erase(gModels.begin() + static_cast<std::ptrdiff_t>(i));
@@ -1499,7 +1557,7 @@ void ShowModeOnMenuBall(Obj page) {
     if (!ball || !eng::IsLive(ball)) return;
     Obj sphere = eng::ReadObj(ball, "Sphere"), slot = eng::ReadObj(ball, "AccessorySlot");
     if (sphere) {
-        WearBall(ball, sphere, nullptr);
+        WearBall(ball, sphere, nullptr, true);
         RemoveModel(sphere);
         if (Obj own = eng::ReadObj(page, kToSave[0])) PutSkin(ball, sphere, own, true);
     }

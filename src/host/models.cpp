@@ -1276,8 +1276,9 @@ Obj MakeMaterial(const Material& m, Obj worldContext, bool race = true) {
     return mid;
 }
 
-Obj SpawnMeshActor(Obj worldContext) {
-    Obj cls = eng::FindClass("DynamicMeshActor");
+Obj SpawnMeshActor(Obj worldContext, const char* className = "DynamicMeshActor") {
+    Obj cls = eng::FindClass(className);
+    if (!cls) return nullptr;
     const double zero[3] = {0, 0, 0}, one[3] = {1, 1, 1};
     Transform t = MakeTransform(zero, zero, one);
     Obj statics = Lib("GameplayStatics");
@@ -1301,6 +1302,28 @@ Obj SpawnMeshActor(Obj worldContext) {
 }  // namespace
 
 Obj SpawnHolder() { return SpawnMeshActor(game::PlayerController()); }
+
+Obj SpawnCover(Obj on, Obj mesh, Obj material) {
+    Obj actor = on && mesh && material ? SpawnMeshActor(game::PlayerController(), "StaticMeshActor") : nullptr;
+    Obj component = actor ? eng::ReadObj(actor, "StaticMeshComponent") : nullptr;
+    if (!component) {
+        if (actor) eng::Call(actor, "K2_DestroyActor");
+        return nullptr;
+    }
+    eng::Call(component, "SetMobility", uint8_t{2});                     // movable: a static one takes no mesh or parent
+    eng::Call(component, "SetCollisionEnabled", uint8_t{0});             // never touches the ball's physics
+    eng::Call(component, "SetGenerateOverlapEvents", uint8_t{0});
+    eng::Call(component, "SetStaticMesh", mesh);
+    eng::Call(component, "SetMaterial", int32_t{0}, material);
+    eng::Call(component, "SetReceivesDecals", uint8_t{0});               // as the ball's own sphere (see Build)
+    const uint8_t snap = 2;                                              // EAttachmentRule::SnapToTarget
+    eng::Call(actor, "K2_AttachToComponent", on, std::array<uint8_t, 8>{}, snap, snap, snap, uint8_t{0});
+    if (eng::ReadObj(component, "StaticMesh") != mesh || eng::ReadObj(component, "AttachParent") != on) {
+        eng::Call(actor, "K2_DestroyActor");
+        return nullptr;
+    }
+    return actor;
+}
 
 // Memory from the engine's allocator for the mesh buffers (a padded string donates its buffer, as Points does). Kept
 // and reused: AppendBuffersToMesh only reads them.

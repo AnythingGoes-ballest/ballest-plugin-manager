@@ -59,6 +59,7 @@ bool StartLocal();
 // run is tainted. Enabling is refused elsewhere; disabling is always allowed.
 bool ContinuousRespawn(int owner, bool enabled);
 bool SetBallVelocity(double x, double y, double z);     // tests only: AddBallVelocity's rule, the velocity set (spin stopped)
+std::string RunReport();                                // the game's own times of the run (test command "runtimes")
 eng::Obj PlayedBallActor();                             // that ball's actor, or null
 bool EditorTesting();           // in the track editor, a test run is on (the camera is on the ball)
 int RunId();                    // the ball's RaceId: a new value for every new run, the same through respawns; -1 off track

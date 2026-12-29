@@ -1113,6 +1113,14 @@ bool MoveBall(double x, double y, double z) {
 }
 
 Obj PlayedBallActor() { return PlayedBall(); }
+std::string RunReport() {
+    const RunState r = ReadRun(game::PlayerController());
+    if (!r.ok) return "no run";
+    char buf[200];
+    std::snprintf(buf, sizeof buf, "phase %d attempt %lld start %.6f finish %.6f elapsed %.6f", r.phase, static_cast<long long>(r.attempt),
+                  r.raceStart, r.finishTime, r.completed);
+    return buf;
+}
 
 bool BallPosition(double* x, double* y, double* z) {
     Obj ball = PlayedBall();
