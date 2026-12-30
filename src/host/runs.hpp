@@ -12,6 +12,15 @@
 
 namespace runs {
 
+// A ball's look as the game writes it into its ghosts: object paths, or "None".
+struct Look {
+    std::string username = "you", steamId = "0", skin = "None", ghostSkin = "None", accessory = "None", accessoryGhost = "None",
+                special = "None", prefs = "{\"bBasicBallTexture\":true,\"bBasicBallGloss\":true,\"basicBallTextureSliderValue\":0}";
+    bool texture = true, gloss = true;      // prefs' values
+    double slider = 0;
+};
+bool PublicLook(Look* look);            // the player's public look (never a local cosmetic); false without a profile
+
 void Frame();                           // after race::Frame
 
 void SetKeep(int count);                // how many runs are kept (oldest go first); 10 until set

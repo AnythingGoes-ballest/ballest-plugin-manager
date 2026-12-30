@@ -1550,6 +1550,27 @@ std::vector<Obj> Actors(const Built& built) {
 }
 
 namespace {
+template <class F>
+void ForEachDynamicMaterial(const Built& built, F set) {
+    Obj dynamicClass = eng::FindClass("MaterialInstanceDynamic");
+    for (Obj actor : Actors(built)) {
+        Obj mesh = eng::ReadObj(actor, "DynamicMeshComponent");
+        const int32_t n = mesh ? eng::Call(mesh, "GetNumMaterials").ReturnAs<int32_t>(0) : 0;
+        for (int32_t i = 0; i < n; ++i)
+            if (Obj m = eng::Call(mesh, "GetMaterial", i).ReturnObj(); m && dynamicClass && eng::IsA(m, dynamicClass)) set(m);
+    }
+}
+}  // namespace
+
+void SetScalar(const Built& built, const std::string& parameter, float value) {
+    ForEachDynamicMaterial(built, [&](Obj m) { SetScalarParameter(m, parameter, value); });
+}
+
+void SetVector(const Built& built, const std::string& parameter, const float value[4]) {
+    ForEachDynamicMaterial(built, [&](Obj m) { SetVectorParameter(m, parameter, value); });
+}
+
+namespace {
 double Wrap(double degrees) { return std::remainder(degrees, 360.0); }
 
 // Materials' animations ("animate"): each frame the values are set on the dynamic material each slot of each mesh shows

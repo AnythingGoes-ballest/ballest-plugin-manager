@@ -8,7 +8,7 @@
 
 namespace plugins {
 
-constexpr const char* kHostVersion = "0.40.7";
+constexpr const char* kHostVersion = "0.41.0";
 
 void LoadAll(const std::wstring& pluginsDir);
 void Frame(float dt);

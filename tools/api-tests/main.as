@@ -1022,6 +1022,7 @@ void RegisterCore()
             Is(Sky::SetPanorama(folder + "test.png", folder + "cube.obj", "/Game/Mods/api_tests/M_Sky.M_Sky"), "Sky::SetPanorama false"),
             Is(!Sky::SetPanorama(folder + "missing.png", folder + "cube.obj", "/Game/Mods/api_tests/M_Sky.M_Sky"), "Sky::SetPanorama with a missing image true"),
             Is(!Sky::SetPanorama(folder + "test.png", folder + "cube.obj", "/Game/Other/M_Sky.M_Sky"), "Sky::SetPanorama outside /Game/Mods/ true"),
+            Is(!Sky::SetPanorama(folder + "test.png", folder + "main.as", "/Game/Mods/api_tests/M_Sky.M_Sky"), "Sky::SetPanorama with a file that isn't a mesh true"),
             Is(Sky::SetExposure(1.25), "Sky::SetExposure false"), Is(!Sky::SetExposure(-1), "Sky::SetExposure(-1) true"),
             Is(Sky::SetTint(0.8, 0.9, 1.1), "Sky::SetTint false"),
             Is(Sky::SetRadius(20000), "Sky::SetRadius false"), Is(!Sky::SetRadius(0), "Sky::SetRadius(0) true"),
@@ -2429,8 +2430,10 @@ void RegisterTrack()
         double x = 0, y = 0, z = 0;
         Race::BallPosition(x, y, z);
         array<string> c = {Is(Ghosts::MoveLiveBall(id, x, y, z + 80, 40, 0, 0), "Ghosts::MoveLiveBall false"),
-                           Is(!Ghosts::MoveLiveBall(999999, 0, 0, 0, 0, 0, 0), "Ghosts::MoveLiveBall of a missing ball true")};
+                           Is(!Ghosts::MoveLiveBall(999999, 0, 0, 0, 0, 0, 0), "Ghosts::MoveLiveBall of a missing ball true"),
+                           Is(!Race::Restart(), "Race::Restart true on a map that isn't the player's own")};
         Draw::Remove(id);
+        c.insertLast(Is(!Ghosts::MoveLiveBall(id, x, y, z, 0, 0, 0), "Ghosts::MoveLiveBall of a removed ball true"));
         return All(c);
     });
     Add("track", "Ghosts crowd", "Ghosts::CrowdCreate,Ghosts::CrowdMembers,Ghosts::CrowdSkins,Ghosts::CrowdTrails,Ghosts::CrowdTrailsUpTo,Ghosts::CrowdShowTrails,Ghosts::CrowdTimes,Ghosts::CrowdPlace", function() {
@@ -3335,7 +3338,28 @@ void RegisterRace()
         return Race::IsPractice() ? PASS : WAIT;
     }, 8);
 
-    Add("syncstart", "Race::Phase, HoldStart and RequestStart", "Race::Phase,Race::IsCountingDown,Race::RequestStart,Race::HoldStart", function() {
+    // The game's own End_FreeCam does nothing on the pre-race screen: the host gives the ball back itself.
+    Add("syncstart", "Race::ForceFreeCam on the pre-race screen", "Race::ForceFreeCam", function() {
+        if (step == 0)
+        {
+            Race::ForceFreeCam(true);
+            step = 1;
+            t0 = Host::Time();
+        }
+        if (step == 1)
+        {
+            if (!Camera::Inspecting())
+                return Elapsed() > 3 ? "Race::ForceFreeCam(true) before the race: no free camera" : WAIT;
+            Race::ForceFreeCam(false);
+            step = 2;
+            t0 = Host::Time();
+        }
+        if (!Camera::Inspecting())
+            return Is(Race::Phase() == 0, "Race::ForceFreeCam before the race: phase " + Race::Phase());
+        return Elapsed() > 3 ? "Race::ForceFreeCam(false) before the race: still in the free camera" : WAIT;
+    });
+
+    Add("syncstart", "Race::Phase and HoldStart", "Race::Phase,Race::IsCountingDown,Race::HoldStart", function() {
         if (step == 0)
         {
             array<string> c = {Is(Race::Phase() == 0, "Race::Phase before Play " + Race::Phase()),
@@ -3347,10 +3371,10 @@ void RegisterRace()
                 Race::HoldStart(false);
                 return r;
             }
-            if (!Race::RequestStart())
+            if (!Race::StartLocal())
             {
                 Race::HoldStart(false);
-                return "Race::RequestStart false on the pre-race screen";
+                return "Race::StartLocal false while the start is held";
             }
             step = 1;
             t0 = Host::Time();
@@ -3368,7 +3392,7 @@ void RegisterRace()
             Race::HoldStart(false);
             return PASS;
         }
-        return Elapsed() > 5 ? "Race::RequestStart: phase " + phase : WAIT;
+        return Elapsed() > 5 ? "Race::StartLocal while held: phase " + phase : WAIT;
     });
 
     Add("syncstart", "Race::Restart", "Race::Restart", function() {

@@ -1203,10 +1203,6 @@ bool RaceStartLocal() {
     plugins::GameWork work;
     return race::StartLocal();
 }
-bool RaceRequestStart() {
-    plugins::GameWork work;
-    return race::RequestStart();
-}
 bool RaceHoldStart(bool hold) {
     plugins::GameWork work;
     return race::HoldStart(plugins::Current(), hold);
@@ -1278,7 +1274,6 @@ void RegisterRace() {
     Global("bool StartLocal()", asFUNCTION(RaceStartLocal));
     Global("int Phase()", asFUNCTION(race::RunPhase));
     Global("bool IsCountingDown()", asFUNCTION(race::CountingDown));
-    Global("bool RequestStart()", asFUNCTION(RaceRequestStart));
     Global("bool HoldStart(bool hold)", asFUNCTION(RaceHoldStart));
     Global("bool Restart()", asFUNCTION(RaceRestart));
     Global("bool ForceFreeCam(bool on)", asFUNCTION(RaceForceFreeCam));
@@ -1827,10 +1822,12 @@ bool SkySetPanorama(const std::string& image, const std::string& mesh, const std
     bool okImage = false, okMesh = false;
     const std::wstring img = PluginFile(image, &okImage);
     const std::wstring msh = PluginFile(mesh, &okMesh);
-    if (!okImage || !okMesh) return false;
-    if (material.rfind("/Game/Mods/", 0) != 0) return false;
+    if (!okImage || !okMesh || img.empty() || msh.empty() || material.rfind("/Game/Mods/", 0) != 0) return false;
     plugins::GameWork work;
-    return sky::SetPanorama(plugins::Current(), img, msh, eng::Widen(material));
+    std::string error;
+    if (sky::SetPanorama(plugins::Current(), img, msh, eng::Widen(material), &error)) return true;
+    hostlog::Write("warn", plugins::CurrentId(), "sky: " + mesh + " or its material is not valid (" + error + ")");
+    return false;
 }
 bool SkySetExposure(double exposure) {
     plugins::GameWork work;

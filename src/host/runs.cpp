@@ -177,10 +177,6 @@ std::string Xyz(const Vec3& v) { return "{\"x\":" + Number(v.x) + ",\"y\":" + Nu
 std::string Pyr(const Rot& r) { return "{\"pitch\":" + Number(r.pitch) + ",\"yaw\":" + Number(r.yaw) + ",\"roll\":" + Number(r.roll) + "}"; }
 
 // The player's look and name, from their newest ghost the game saved (Saved\Ghosts\<level>_<name>.json).
-struct Look {
-    std::string username = "you", steamId = "0", skin = "None", ghostSkin = "None", accessory = "None", accessoryGhost = "None",
-                special = "None", prefs = "{\"bBasicBallTexture\":true,\"bBasicBallGloss\":true,\"basicBallTextureSliderValue\":0}";
-};
 
 Look FileLook() {
     Look look;
@@ -235,6 +231,8 @@ Look FileLook() {
 // "None" for none.
 std::string Written(Obj o) { return o ? eng::PathOf(eng::ClassOf(o)) + "'" + eng::PathOf(o) + "'" : "None"; }
 
+}  // namespace
+
 // The player's PUBLIC look, as the game writes it into its own ghosts (BP_MyPlayerController "Try Generate Level High
 // Score": the ball's used skin and accessory data assets -> GetSkinMaterials (skin, ghost variant, special skin
 // class), GetAccessoryMesh, GetAccessoryGhostMaterial; the profile's BallerSkinPreferences). Read from the saved
@@ -260,12 +258,17 @@ bool PublicLook(Look* look) {
         uint8_t texture, gloss, pad[6];
         double slider;
     } prefs{};
-    if (eng::ReadBytes(profile, "BallerSkinPreferences", &prefs, sizeof prefs))
+    if (eng::ReadBytes(profile, "BallerSkinPreferences", &prefs, sizeof prefs)) {
+        look->texture = prefs.texture != 0;
+        look->gloss = prefs.gloss != 0;
+        look->slider = prefs.slider;
         look->prefs = std::string("{\"bBasicBallTexture\":") + (prefs.texture ? "true" : "false") + ",\"bBasicBallGloss\":" +
                       (prefs.gloss ? "true" : "false") + ",\"basicBallTextureSliderValue\":" + Number(prefs.slider) + "}";
+    }
     return true;
 }
 
+namespace {
 Look NewestLook() {
     Look look = FileLook();
     if (!PublicLook(&look)) hostlog::Warn("runs: the profile's public look can't be read; the newest saved ghost's is used");

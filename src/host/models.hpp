@@ -270,6 +270,9 @@ eng::Obj SpawnBall(double radius, const Colour& colour);
 eng::Obj SpawnHolder();                 // an empty mesh actor in the world, for a model built on its root component
 // A static mesh in one material on a component, moving with it, without collision or overlaps. Null when not made.
 eng::Obj SpawnCover(eng::Obj on, eng::Obj mesh, eng::Obj material);
+// A parameter of every dynamic material on a built model, set at once (a material without it ignores it).
+void SetScalar(const Built& built, const std::string& parameter, float value);
+void SetVector(const Built& built, const std::string& parameter, const float value[4]);
 std::vector<eng::Obj> Actors(const Built& built);       // every actor of a built model (groups and frames)
 // An empty mesh actor in this colour (tinted glass when see-through), and a tube added to one: many tubes in one mesh
 // are one object to draw. sides: of the tube's cross-section.

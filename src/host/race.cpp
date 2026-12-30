@@ -861,58 +861,79 @@ void ResolveBounces() {
 }
 
 // Forced free camera: the controller's Start_FreeCam / End_FreeCam (BP_FreeCam_C, the T inspect mode). While held,
-// the host re-enters it if the player leaves it or the map changes.
+// the host re-enters it if the player leaves it or the map changes. Only a free camera the host started is ended: one
+// the player opened with T is theirs.
 std::set<int> gFreeCamOwners;
-bool gFreeCamActive = false;
+bool gFreeCamOurs = false;
+eng::Weak gFreeCamFrom;                 // the ball it was started from
 double gNextFreeCamTry = 0;
 
-bool IsFreeCamPawn(Obj pawn) {
-    static Obj cls = nullptr;
-    if (!cls) cls = eng::FindClass("BP_FreeCam_C");
+bool InFreeCam(Obj controller) {
+    Obj pawn = controller ? eng::Call(controller, "K2_GetPawn").ReturnObj() : nullptr;
+    Obj cls = eng::FindClass("BP_FreeCam_C");
     return pawn && cls && eng::IsA(pawn, cls);
 }
 
-void EndForcedFreeCam() {
-    Obj controller = game::PlayerController();
-    Obj pawn = controller ? eng::Call(controller, "K2_GetPawn").ReturnObj() : nullptr;
-    if (controller && IsFreeCamPawn(pawn)) {
-        eng::Call(controller, "End_FreeCam");
-        hostlog::Info("race: forced free camera off");
-    }
-    gFreeCamActive = false;
-    gNextFreeCamTry = 0;
-}
-
 void ForcedFreeCamFrame(Obj controller) {
-    if (gFreeCamOwners.empty()) return;
-    const double now = game::Seconds();
-    Obj pawn = eng::Call(controller, "K2_GetPawn").ReturnObj();
-    if (IsFreeCamPawn(pawn)) {
-        if (!gFreeCamActive) {
-            gFreeCamActive = true;
-            hostlog::Info("race: forced free camera on");
-        }
-        return;
-    }
-    gFreeCamActive = false;
-    if (now < gNextFreeCamTry) return;
-    gNextFreeCamTry = now + 0.25;
+    if (gFreeCamOwners.empty() || game::Seconds() < gNextFreeCamTry || InFreeCam(controller)) return;
+    gNextFreeCamTry = game::Seconds() + 0.25;
+    Obj ball = eng::Call(controller, "K2_GetPawn").ReturnObj();
     eng::Call(controller, "Start_FreeCam");
-    if (IsFreeCamPawn(eng::Call(controller, "K2_GetPawn").ReturnObj())) {
-        gFreeCamActive = true;
-        hostlog::Info("race: forced free camera on");
-    }
+    if (!InFreeCam(controller)) return;
+    gFreeCamFrom = eng::MakeWeak(ball);
+    gFreeCamOurs = true;
+    hostlog::Info("race: forced free camera on");
 }
 
 bool ForceFreeCam(int owner, bool on) {
     if (on) {
-        if (gFreeCamOwners.insert(owner).second)
-            hostlog::Info("race: forced free camera asked for by plugin " + std::to_string(owner));
-        gNextFreeCamTry = 0;
+        gFreeCamOwners.insert(owner);
         return true;
     }
-    gFreeCamOwners.erase(owner);
-    if (gFreeCamOwners.empty()) EndForcedFreeCam();
+    if (!gFreeCamOwners.erase(owner) || !gFreeCamOwners.empty()) return true;
+    Obj controller = game::PlayerController();
+    if (gFreeCamOurs && InFreeCam(controller)) {
+        eng::Call(controller, "End_FreeCam");
+        // On the pre-race screen the game's own call does nothing (measured; its T key is off there too). The camera
+        // itself stays: the game makes one for the map and uses it again.
+        Obj ball = eng::Get(gFreeCamFrom);
+        if (RunPhase() == kIdle && ball && InFreeCam(controller)) eng::Call(controller, "Possess", ball);
+        hostlog::Info("race: forced free camera off");
+    }
+    gFreeCamOurs = false;
+    return true;
+}
+
+// The pre-race menu hidden while a plugin holds the start, on every map until it lets go. Looked at each frame: the
+// game shows the menu itself, on each new map and when a race is left for its pre-race screen.
+std::set<int> gStartHolds;
+eng::Weak gHeldMenu;
+uint8_t gHeldVisibility = 0;
+constexpr uint8_t kCollapsed = 1;       // ESlateVisibility
+
+void HoldStartFrame() {
+    if (gStartHolds.empty() || RunPhase() != kIdle || editor::Open()) return;
+    Obj ui = RaceUi();
+    Obj menu = ui ? eng::ReadObj(ui, "WBP_PreTrack_0") : nullptr;
+    uint8_t visibility = kCollapsed;
+    if (!menu || !eng::ReadBytes(menu, "Visibility", &visibility, 1) || visibility == kCollapsed) return;
+    gHeldMenu = eng::MakeWeak(menu);
+    gHeldVisibility = visibility;
+    w::SetVisibility(menu, kCollapsed);
+    hostlog::Info("race: start held, pre-race menu hidden");
+}
+
+bool HoldStart(int owner, bool hold) {
+    if (hold) {
+        if (!gOnTrack || editor::Open()) return false;
+        gStartHolds.insert(owner);
+        HoldStartFrame();
+        return true;
+    }
+    if (!gStartHolds.erase(owner) || !gStartHolds.empty()) return true;
+    Obj menu = eng::Get(gHeldMenu);
+    if (menu && RunPhase() == kIdle) w::SetVisibility(menu, gHeldVisibility);
+    gHeldMenu = {};
     return true;
 }
 
@@ -949,11 +970,11 @@ void Frame() {
     if (!gOnTrack) {
         gRunId = -1;
         gCheckpoints.clear();
-        gFreeCamActive = false;
-        gNextFreeCamTry = 0;
+        gFreeCamOurs = false;
         return;
     }
     ForcedFreeCamFrame(controller);
+    HoldStartFrame();
     ScanCheckpoints(controller);
     // Measured on stasis (2026-10-31): Idle with attempt 0 before Play, Running with attempt 1 after it, a restart
     // (ManuallyRestartBall) the next attempt, still Running.
@@ -1273,32 +1294,6 @@ bool StartLocal() {
     return true;
 }
 
-// Synchronized starts: the run phase, the game's Play action, holding the pre-race Play menu and restarting.
-namespace {
-
-Obj PreTrack() {
-    Obj ui = RaceUi();
-    return ui ? eng::ReadObj(ui, "WBP_PreTrack_0") : nullptr;
-}
-
-std::set<int> gStartHolds;
-eng::Weak gHeldWidget;
-uint8_t gHeldOriginal = 0;
-bool gHeldCaptured = false;
-
-void ReleaseStartHold() {
-    if (!gStartHolds.empty()) return;
-    Obj pre = eng::Get(gHeldWidget);
-    if (pre && gHeldCaptured) {
-        const RunState run = ReadRun(game::PlayerController());
-        if (!run.ok || run.phase == kIdle) w::SetVisibility(pre, gHeldOriginal);
-    }
-    gHeldWidget = {};
-    gHeldCaptured = false;
-}
-
-}  // namespace
-
 int RunPhase() {
     if (!gOnTrack) return -1;
     const RunState run = ReadRun(game::PlayerController());
@@ -1307,61 +1302,10 @@ int RunPhase() {
 
 bool CountingDown() { return RunPhase() == kCountdown; }
 
-bool RequestStart() {
-    if (!gOnTrack || editor::Open()) return false;
-    Obj controller = game::PlayerController();
-    const RunState run = ReadRun(controller);
-    if (!run.ok || !run.state) return false;
-    if (run.phase == kCountdown || run.phase == kRunning) return true;
-    if (run.phase != kIdle) return false;
-    const eng::Prop revisionAt = eng::FindProp(gRunAt.structure, "CourseRevision");
-    int64_t revision = 0;
-    if (!revisionAt || revisionAt.size != sizeof revision) return false;
-    std::memcpy(&revision, run.state + revisionAt.offset, sizeof revision);
-    Obj playerState = eng::ReadObj(controller, "PlayerState");
-    Obj requests = playerState ? eng::Call(playerState, "GetRaceRequests").ReturnObj() : nullptr;
-    if (requests && eng::Call(requests, "RequestStart", run.attempt, revision).ReturnBool()) {
-        hostlog::Info("race: start requested (phase " + std::to_string(run.phase) + ")");
-        return true;
-    }
-    if (Obj pre = PreTrack()) {
-        if (eng::Call(pre, "DoRollSolo").Invoked()) {
-            hostlog::Info("race: start requested through the pre-race Play button");
-            return true;
-        }
-    }
-    hostlog::Warn("race: start request refused (phase " + std::to_string(run.phase) + ")");
-    return false;
-}
-
-bool HoldStart(int owner, bool hold) {
-    if (!hold) {
-        gStartHolds.erase(owner);
-        ReleaseStartHold();
-        return true;
-    }
-    if (gStartHolds.count(owner)) return true;
-    if (gStartHolds.empty()) {
-        Obj pre = PreTrack();
-        if (!pre) return false;
-        if (!gHeldCaptured) {
-            uint8_t v = 0;
-            gHeldOriginal = eng::ReadBytes(pre, "Visibility", &v, 1) ? v : 0;
-        }
-        gHeldWidget = eng::MakeWeak(pre);
-        gHeldCaptured = true;
-        w::SetVisibility(pre, 1);                 // Collapsed
-        hostlog::Info("race: start held, pre-race menu hidden");
-    }
-    gStartHolds.insert(owner);
-    return true;
-}
-
 bool Restart() {
-    Obj controller = game::PlayerController();
-    if (!controller || !gOnTrack || editor::Open()) return false;
-    eng::Call(controller, "ManuallyRestartBall");
-    return true;
+    std::string why;
+    if (!gOnTrack || editor::Open() || !LocalUnpublishedMap(&why)) return false;
+    return eng::Call(game::PlayerController(), "ManuallyRestartBall").Invoked();
 }
 
 bool ContinuousRespawn(int owner, bool enabled) {

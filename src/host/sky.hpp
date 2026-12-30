@@ -10,7 +10,7 @@ namespace sky {
 void Frame();
 void RemoveOwner(int owner);
 
-bool SetPanorama(int owner, const std::wstring& image, const std::wstring& mesh, const std::wstring& material);
+bool SetPanorama(int owner, const std::wstring& image, const std::wstring& mesh, const std::wstring& material, std::string* error);
 bool SetExposure(int owner, double exposure);
 bool SetTint(int owner, double r, double g, double b);
 bool SetRadius(int owner, double radius);       // dome radius around the camera, in cm

@@ -58,17 +58,14 @@ bool StartLocal();
 // -1 off a track.
 int RunPhase();                 // (script: Race::Phase)
 bool CountingDown();            // RunPhase() == 1
-// Requests the game's own Play action for the track on screen. True when accepted, or when already counting down or
-// running; false off a track, in the editor, after a finish, or if refused.
-bool RequestStart();
-// Hides (true) or shows (false) the pre-race Play menu while waiting to start; RequestStart() still starts the race.
-// Scoped to the plugin; the menu comes back when released, if still on the pre-race screen.
+// Hides (true) or shows (false) the pre-race menu, on every map until the plugin lets go; StartLocal() still starts
+// the race. False off a track.
 bool HoldStart(int owner, bool hold);
-// Restarts the race from the course start, as the restart key does (the controller's ManuallyRestartBall).
+// Restarts the race from the course start, as the restart key does. As StartLocal, only on the player's own
+// unpublished local map.
 bool Restart();
-// Keeps the player in the game's free camera (BP_FreeCam_C, the T inspect mode): enters it with Start_FreeCam, and
-// again if the player leaves it or the map changes. Calls End_FreeCam when no plugin holds it. The ball is left as
-// it is (use Race::HideBall / Race::FreezeBall for it).
+// Keeps the player in the game's free camera (BP_FreeCam_C, the T inspect mode): enters it, and again if the player
+// leaves it or the map changes, until no plugin holds it. The ball is left as it is.
 bool ForceFreeCam(int owner, bool on);
 // On the current player's own unpublished race, lets restart, checkpoint-respawn and kill-zone events move the same
 // ball to its start/checkpoint without starting a new attempt. Scoped to the enabling plugin and current map. A moved

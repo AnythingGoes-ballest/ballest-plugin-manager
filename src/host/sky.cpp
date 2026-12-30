@@ -4,8 +4,9 @@
 #include <cstdio>
 #include <map>
 #include <memory>
-#include <string>
 
+#include "assets.hpp"
+#include "cosmetics.hpp"
 #include "editor.hpp"
 #include "engine.hpp"
 #include "game.hpp"
@@ -25,255 +26,183 @@ struct Rot {
     double pitch = 0, yaw = 0, roll = 0;
 };
 
+constexpr double kBuiltRadius = 15000;      // cm: the dome is built at this size, and scaled to the plugin's radius
+
 struct State {
-    bool active = false;
-    std::wstring image, mesh, material;
-    double exposure = 1, tintR = 1, tintG = 1, tintB = 1;
-    double radius = 15000;
-    double yaw = 0;
-    bool dirty = false;
+    std::shared_ptr<models::Model> model;   // the dome, read once by SetPanorama
+    std::string image;
+    std::wstring material;
+    double exposure = 1, tint[3] = {1, 1, 1}, radius = kBuiltRadius, yaw = 0;
+    long long order = 0;                    // the last one to call SetPanorama shows
 };
+std::map<int, State> gStates;               // by plugin
+long long gOrder = 0;
 
-std::map<int, State> gStates;
-int gActiveOwner = -2;
+// The dome in the world, and whose it is.
 eng::Weak gHolder;
-std::shared_ptr<models::Model> gModel;
-std::shared_ptr<models::Built> gBuilt;
-int gBuildGeneration = -1;
-eng::Weak gNativeSky;
-bool gNativeHidden = false;
-bool gNativeWasHidden = false;
-bool gFindNativeTried = false;
-double gNextNativeSearch = 0;
+models::Built gBuilt;
+long long gShownOrder = -1;                 // the State::order it was built (or failed to build) for: tried once a map
+int gShownGeneration = -1;
+bool gLookChanged = false;
+eng::Weak gNativeSky;                       // the map's own sky while hidden
 
-void DestroyDome() {
-    if (gBuilt) models::Destroy(*gBuilt);
-    if (Obj a = eng::Get(gHolder)) eng::Call(a, "K2_DestroyActor");
-    gBuilt.reset();
-    gModel.reset();
-    gHolder = {};
-    gBuildGeneration = -1;
-}
-
-void RestoreNativeSky() {
-    if (gNativeHidden) {
-        if (Obj a = eng::Get(gNativeSky)) eng::Call(a, "SetActorHiddenInGame", gNativeWasHidden ? uint8_t{1} : uint8_t{0});
-    }
-    gNativeSky = {};
-    gNativeHidden = false;
-    gNativeWasHidden = false;
-    gFindNativeTried = false;
-}
-
-Obj FindNativeSky() {
-    static Obj cls = nullptr;
-    if (!cls) cls = eng::FindClass("BP_Sky_Sphere_Stylized_C");
-    Obj found = nullptr;
-    if (!cls) return nullptr;
-    eng::ForEachObject([&](Obj o) {
-        if (eng::IsDefaultObject(o) || !eng::IsLive(o) || eng::ClassOf(o) != cls) return true;
-        found = o;
-        return false;
-    });
+State* Active() {
+    State* found = nullptr;
+    for (auto& [owner, state] : gStates)
+        if (!found || state.order > found->order) found = &state;
     return found;
 }
 
-void EnsureNativeHidden() {
-    if (gNativeHidden && eng::Get(gNativeSky)) return;
-    const double now = game::Seconds();
-    if (gFindNativeTried && now < gNextNativeSearch) return;
-    gFindNativeTried = true;
-    gNextNativeSearch = now + 0.5;
-    Obj a = FindNativeSky();
-    if (!a) return;
+// The dome removed and the map's own sky back. (After a map change both are gone already.)
+void Remove() {
+    if (gShownOrder < 0) return;
+    if (Obj holder = eng::Get(gHolder)) {
+        models::Destroy(gBuilt);
+        eng::Call(holder, "K2_DestroyActor");
+    }
+    if (Obj own = eng::Get(gNativeSky)) eng::Call(own, "SetActorHiddenInGame", uint8_t{0});
+    gHolder = gNativeSky = {};
+    gBuilt = {};
+    gShownOrder = -1;
+}
+
+void HideNativeSky() {
+    Obj cls = eng::FindClass("BP_Sky_Sphere_Stylized_C");
+    Obj found = nullptr;
+    if (cls)
+        eng::ForEachObject([&](Obj o) {
+            if (eng::ClassOf(o) == cls && !eng::IsDefaultObject(o) && eng::IsLive(o)) found = o;
+            return found == nullptr;
+        });
     bool hidden = false;
-    gNativeWasHidden = eng::ReadBool(a, "bHidden", &hidden) && hidden;
-    eng::Call(a, "SetActorHiddenInGame", uint8_t{1});
-    gNativeSky = eng::MakeWeak(a);
-    gNativeHidden = true;
+    if (!found || (eng::ReadBool(found, "bHidden", &hidden) && hidden)) return;
+    eng::Call(found, "SetActorHiddenInGame", uint8_t{1});
+    gNativeSky = eng::MakeWeak(found);
 }
 
-bool CameraLocation(Vec3* out) {
-    Obj controller = game::PlayerController();
-    Obj manager = controller ? eng::ReadObj(controller, "PlayerCameraManager") : nullptr;
-    if (!manager) return false;
-    const Vec3 v = eng::Call(manager, "GetCameraLocation").ReturnAs<Vec3>();
-    if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z)) return false;
-    *out = v;
-    return true;
+void ApplyLook(const State& state) {
+    const float tint[4] = {static_cast<float>(state.tint[0]), static_cast<float>(state.tint[1]), static_cast<float>(state.tint[2]), 1};
+    models::SetScalar(gBuilt, "Exposure", static_cast<float>(state.exposure));
+    models::SetVector(gBuilt, "Tint", tint);
+    const double scale = state.radius / kBuiltRadius;
+    if (Obj holder = eng::Get(gHolder)) eng::Call(holder, "SetActorScale3D", Vec3{scale, scale, scale});
+    gLookChanged = false;
 }
 
-std::string Num(double v) {
-    char buf[64];
-    std::snprintf(buf, sizeof buf, "%.6g", v);
-    return buf;
-}
-
-bool BuildDome(State& st) {
-    const std::string material = eng::Narrow(st.material.c_str(), static_cast<int>(st.material.size()));
-    const std::string image = eng::Narrow(st.image.c_str(), static_cast<int>(st.image.size()));
-    const std::string mesh = eng::Narrow(st.mesh.c_str(), static_cast<int>(st.mesh.size()));
-    const double size = st.radius * 2.0;
-    std::string text;
-    text += "material sky asset " + material + "\n";
-    text += "set sky \"Panorama\" \"" + image + "\"\n";
-    text += "set sky \"Exposure\" " + Num(st.exposure) + "\n";
-    text += "set sky \"Tint\" " + Num(st.tintR) + "," + Num(st.tintG) + "," + Num(st.tintB) + "\n";
-    text += "mesh \"" + mesh + "\" size=" + Num(size) + " at=0,0,-" + Num(st.radius) + " material=sky\n";
-
-    auto model = std::make_shared<models::Model>();
-    std::string error;
-    if (!models::Parse(text, model.get(), &error)) {
-        hostlog::Warn("sky: the dome model is not valid (" + error + ")");
+bool Build(const State& state) {
+    // Checked first: without its material the dome would be a grey ball round the camera.
+    Obj material = cosmetics::LoadAsset(assets::ResolveModPath(state.material));
+    if (!material || !eng::IsA(material, eng::FindClass("MaterialInterface"))) {
+        hostlog::Warn("sky: the material " + eng::Narrow(state.material.c_str(), static_cast<int>(state.material.size())) +
+                      " did not load; the map keeps its own sky");
         return false;
     }
     Obj holder = models::SpawnHolder();
     Obj root = holder ? eng::ReadObj(holder, "DynamicMeshComponent") : nullptr;
     if (!root) {
         if (holder) eng::Call(holder, "K2_DestroyActor");
-        hostlog::Warn("sky: the dome actor could not be made");
+        hostlog::Warn("sky: the dome could not be made");
         return false;
     }
     eng::Call(root, "SetCollisionEnabled", uint8_t{0});
-    eng::Call(root, "SetCastShadow", uint8_t{0});
-    eng::Call(root, "SetReceivesDecals", uint8_t{0});
-    auto built = std::make_shared<models::Built>(models::Build(*model, root));
-    gModel = model;
-    gBuilt = built;
+    gBuilt = models::Build(*state.model, root);
+    for (Obj part : models::Actors(gBuilt))
+        if (Obj mesh = eng::ReadObj(part, "DynamicMeshComponent")) {
+            eng::Call(mesh, "SetCollisionEnabled", uint8_t{0});
+            eng::Call(mesh, "SetCastShadow", uint8_t{0});
+        }
     gHolder = eng::MakeWeak(holder);
-    gBuildGeneration = game::Generation();
-    hostlog::Info("sky: dome built (" + std::to_string(static_cast<int>(st.radius)) + " cm radius, " + image + ")");
+    hostlog::Info("sky: dome built (" + state.image + ")");
     return true;
-}
-
-State* Active() {
-    auto it = gStates.find(gActiveOwner);
-    if (it == gStates.end() || !it->second.active) return nullptr;
-    return &it->second;
-}
-
-void DropActive() {
-    gActiveOwner = -2;
-    for (auto& [owner, st] : gStates)
-        if (st.active) gActiveOwner = owner;
-    if (gActiveOwner == -2) {
-        DestroyDome();
-        RestoreNativeSky();
-    }
 }
 
 }  // namespace
 
 void Frame() {
-    State* st = Active();
-    if (!st || !game::PlayerController() || !race::OnTrack() || editor::Open()) {
-        if (!st || !race::OnTrack()) {
-            if (eng::Get(gHolder)) DestroyDome();
-            else {
-                gBuilt.reset();
-                gModel.reset();
-                gHolder = {};
-                gBuildGeneration = -1;
-            }
-            RestoreNativeSky();
+    if (gStates.empty() && gShownOrder < 0) return;
+    State* state = Active();
+    if (!state || !game::PlayerController() || !race::OnTrack() || editor::Open()) return Remove();
+    if (gShownOrder != state->order || gShownGeneration != game::Generation()) {
+        Remove();
+        gShownOrder = state->order;
+        gShownGeneration = game::Generation();
+        if (Build(*state)) {
+            HideNativeSky();
+            gLookChanged = true;
         }
-        return;
     }
-    if (gBuildGeneration != game::Generation()) {
-        // The old map and its dome are gone; rebuild in the new world.
-        gBuilt.reset();
-        gModel.reset();
-        gHolder = {};
-        gBuildGeneration = -1;
-        gNativeSky = {};
-        gNativeHidden = false;
-        gNativeWasHidden = false;
-        gFindNativeTried = false;
-    }
-    EnsureNativeHidden();
-    if (!eng::Get(gHolder) || gBuildGeneration != game::Generation() || st->dirty) {
-        DestroyDome();
-        if (!BuildDome(*st)) return;
-        st->dirty = false;
-    }
-    Vec3 cam;
-    if (!CameraLocation(&cam)) return;
     Obj holder = eng::Get(gHolder);
     if (!holder) return;
-    {
-        eng::Params p(eng::FunctionOn(holder, "K2_SetActorLocation"));
-        p.Set("NewLocation", cam);
-        p.Set("bSweep", uint8_t{0});
-        p.Set("bTeleport", uint8_t{1});
-        eng::Invoke(holder, p);
-    }
-    {
-        eng::Params p(eng::FunctionOn(holder, "K2_SetActorRotation"));
-        p.Set("NewRotation", Rot{0, st->yaw, 0});
-        p.Set("bTeleportPhysics", uint8_t{1});
-        eng::Invoke(holder, p);
-    }
+    if (gLookChanged) ApplyLook(*state);
+    Obj manager = eng::ReadObj(game::PlayerController(), "PlayerCameraManager");
+    if (!manager) return;
+    const Vec3 camera = eng::Call(manager, "GetCameraLocation").ReturnAs<Vec3>();
+    eng::Params move(eng::FunctionOn(holder, "K2_SetActorLocationAndRotation"));
+    move.Set("NewLocation", camera);
+    move.Set("NewRotation", Rot{0, state->yaw, 0});
+    move.Set("bSweep", uint8_t{0});
+    move.Set("bTeleport", uint8_t{1});
+    eng::Invoke(holder, move);
 }
 
-void RemoveOwner(int owner) { Clear(owner); }
-
-bool SetPanorama(int owner, const std::wstring& image, const std::wstring& mesh, const std::wstring& material) {
-    State& st = gStates[owner];
-    st.active = true;
-    st.image = image;
-    st.mesh = mesh;
-    st.material = material;
-    st.dirty = true;
-    gActiveOwner = owner;
-    hostlog::Info("sky: panorama set by plugin " + std::to_string(owner) + " (" +
-                  eng::Narrow(image.c_str(), static_cast<int>(image.size())) + ")");
+bool SetPanorama(int owner, const std::wstring& image, const std::wstring& mesh, const std::wstring& material, std::string* error) {
+    const auto narrow = [](const std::wstring& s) { return eng::Narrow(s.c_str(), static_cast<int>(s.size())); };
+    char size[96];
+    std::snprintf(size, sizeof size, "\" size=%.0f at=0,0,-%.0f material=sky\n", kBuiltRadius * 2, kBuiltRadius);
+    auto model = std::make_shared<models::Model>();
+    if (!models::Parse("material sky asset " + narrow(material) + "\nset sky \"Panorama\" \"" + narrow(image) + "\"\nmesh \"" +
+                           narrow(mesh) + size,
+                       model.get(), error))
+        return false;
+    State& state = gStates[owner];              // (a changed picture keeps the exposure, tint, radius and yaw)
+    state.model = model;
+    state.image = narrow(image);
+    state.material = material;
+    state.order = ++gOrder;
     return true;
 }
+
+namespace {
+State* Of(int owner) {
+    auto it = gStates.find(owner);
+    return it == gStates.end() ? nullptr : &it->second;
+}
+}  // namespace
 
 bool SetExposure(int owner, double exposure) {
-    if (!std::isfinite(exposure) || exposure < 0 || exposure > 50) return false;
-    auto it = gStates.find(owner);
-    if (it == gStates.end()) return false;
-    it->second.exposure = exposure;
-    it->second.dirty = true;
-    return true;
+    State* state = Of(owner);
+    if (!state || !std::isfinite(exposure) || exposure < 0 || exposure > 50) return false;
+    state->exposure = exposure;
+    return gLookChanged = true;
 }
 
 bool SetTint(int owner, double r, double g, double b) {
-    if (!std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b)) return false;
-    auto it = gStates.find(owner);
-    if (it == gStates.end()) return false;
-    it->second.tintR = r;
-    it->second.tintG = g;
-    it->second.tintB = b;
-    it->second.dirty = true;
-    return true;
+    State* state = Of(owner);
+    if (!state || !std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b)) return false;
+    state->tint[0] = r;
+    state->tint[1] = g;
+    state->tint[2] = b;
+    return gLookChanged = true;
 }
 
 bool SetRadius(int owner, double radius) {
-    if (!std::isfinite(radius) || radius < 100 || radius > 5000000) return false;
-    auto it = gStates.find(owner);
-    if (it == gStates.end()) return false;
-    it->second.radius = radius;
-    it->second.dirty = true;
-    return true;
+    State* state = Of(owner);
+    if (!state || !std::isfinite(radius) || radius < 100 || radius > 5000000) return false;
+    state->radius = radius;
+    return gLookChanged = true;
 }
 
 bool SetYaw(int owner, double degrees) {
-    if (!std::isfinite(degrees)) return false;
-    auto it = gStates.find(owner);
-    if (it == gStates.end()) return false;
-    it->second.yaw = std::fmod(degrees, 360.0);
+    State* state = Of(owner);
+    if (!state || !std::isfinite(degrees)) return false;
+    state->yaw = std::fmod(degrees, 360.0);
     return true;
 }
 
 void Clear(int owner) {
-    auto it = gStates.find(owner);
-    if (it == gStates.end()) return;
-    const bool wasActive = gActiveOwner == owner;
-    gStates.erase(it);
-    if (wasActive) DropActive();
-    hostlog::Info("sky: cleared by plugin " + std::to_string(owner));
+    if (gStates.erase(owner)) Frame();
 }
+
+void RemoveOwner(int owner) { Clear(owner); }
 
 }  // namespace sky

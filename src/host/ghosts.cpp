@@ -17,6 +17,8 @@
 #include "engine.hpp"
 #include "game.hpp"
 #include "json.hpp"
+#include "race.hpp"
+#include "runs.hpp"
 #include "log.hpp"
 #include "cosmetics.hpp"
 #include "draw.hpp"
@@ -713,6 +715,9 @@ int PlayerBallFor(int owner, const ghostdata::Replay& replay, bool realSkin) {
     std::memcpy(prefs + 8, &look.textureSlider, sizeof look.textureSlider);
     dress.Set("BasicBallPrefs", prefs, sizeof prefs);
     eng::Invoke(ball, dress);
+    // A special skin is an actor class named by the replay or by another player's look: whatever it is, it must not
+    // touch the race (a goal or a checkpoint carried to the player's ball).
+    if (Obj child = eng::ReadObj(ball, "CustomSkinChild")) eng::Call(child, "SetActorEnableCollision", uint8_t{0});
     if (realSkin)
         hostlog::Info("ghosts: " + replay.name + "'s ball in its real skin " + (skin ? ghostdata::ObjectPath(look.skinMaterial) : std::string("(none loaded)")) +
                       (look.specialSkinClass.empty() || look.specialSkinClass == "None" ? "" : ", special " + ghostdata::ObjectPath(look.specialSkinClass)) +
@@ -760,19 +765,6 @@ bool ShowPlayerName(int owner, int id, bool shown) {
 // --- live balls ---
 namespace {
 
-// An object as the game writes it into its ghost JSON: "/Script/Engine.Class'/Game/...'" or "None".
-std::string LookValue(Obj o) { return o ? eng::PathOf(eng::ClassOf(o)) + "'" + eng::PathOf(o) + "'" : "None"; }
-
-std::string LookJsonText(const std::string& s) {
-    std::string out = "\"";
-    for (char c : s) {
-        if (c == '"' || c == '\\') out += '\\';
-        if (static_cast<unsigned char>(c) < 0x20) continue;
-        out += c;
-    }
-    return out + "\"";
-}
-
 struct LiveQuat {
     double x = 0, y = 0, z = 0, w = 1;
 };
@@ -787,6 +779,7 @@ struct LiveBallState {
     LiveQuat q;                     // rolling orientation
     LiveRot rot;                    // the same as a rotator, for the blueprint
     double last = -1;               // game seconds of the last MoveLiveBall
+    bool solid = false;             // to be made solid once it has been put somewhere
 };
 std::map<std::pair<int, int>, LiveBallState> gLive;
 
@@ -799,37 +792,38 @@ LiveRot QuatToRot(const LiveQuat& q) {
 }  // namespace
 
 std::string MyLook() {
-    std::string skin = "None", special = "None", accessory = "None";
-    bool texture = true, gloss = true;
-    double slider = 0;
-    Obj controller = game::PlayerController();
-    Obj gi = controller ? eng::Call(eng::FindCdo("GameplayStatics"), "GetGameInstance", controller).ReturnObj() : nullptr;
-    Obj profile = nullptr;
-    if (gi) {
-        eng::Params get(eng::FunctionOn(gi, "GetCleanBallerProfile"));
-        if (get.Fn() && eng::Invoke(gi, get)) profile = get.GetObj("CleanProfile");
-    }
-    if (profile) {
-        if (Obj s = eng::ReadObj(profile, "DefaultBallSkin")) {
-            skin = LookValue(eng::ReadObj(s, "SkinMaterial"));
-            special = LookValue(eng::ReadObj(s, "?SpecialSkinClass"));
+    runs::Look look;
+    runs::PublicLook(&look);
+    const auto quoted = [](const std::string& s) {      // object paths: nothing to escape but these
+        std::string out = "\"";
+        for (char c : s) {
+            if (c == '"' || c == '\\') out += '\\';
+            out += c;
         }
-        if (Obj a = eng::ReadObj(profile, "DefaultAccessory")) accessory = LookValue(eng::ReadObj(a, "AccessoryMesh"));
-        struct Prefs {
-            uint8_t texture, gloss, pad[6];
-            double slider;
-        } prefs{};
-        if (eng::ReadBytes(profile, "BallerSkinPreferences", &prefs, sizeof prefs)) {
-            texture = prefs.texture != 0;
-            gloss = prefs.gloss != 0;
-            slider = prefs.slider;
-        }
-    }
+        return out + "\"";
+    };
     char num[48];
-    std::snprintf(num, sizeof num, "%.6f", slider);
-    return std::string("{\"s\":") + LookJsonText(skin) + ",\"p\":" + LookJsonText(special) + ",\"a\":" + LookJsonText(accessory) +
-           ",\"t\":" + (texture ? "true" : "false") + ",\"g\":" + (gloss ? "true" : "false") + ",\"v\":" + num + "}";
+    std::snprintf(num, sizeof num, "%.6f", look.slider);
+    return "{\"s\":" + quoted(look.skin) + ",\"p\":" + quoted(look.special) + ",\"a\":" + quoted(look.accessory) + ",\"t\":" +
+           (look.texture ? "true" : "false") + ",\"g\":" + (look.gloss ? "true" : "false") + ",\"v\":" + num + "}";
 }
+
+namespace {
+// Its sphere made solid to the player's ball only: nothing else (a goal, a checkpoint, the camera) notices it.
+void MakeSolid(Obj ball) {
+    Obj sphere = eng::ReadObj(ball, "Sphere");
+    Obj played = race::PlayedBallActor();
+    Obj root = played ? eng::Call(played, "K2_GetRootComponent").ReturnObj() : nullptr;
+    if (!sphere || !root) return hostlog::Warn("ghosts: a live ball could not be made solid");
+    const uint8_t type = eng::Call(root, "GetCollisionObjectType").ReturnAs<uint8_t>(5);
+    eng::Call(sphere, "SetGenerateOverlapEvents", uint8_t{0});
+    eng::Call(sphere, "SetCollisionObjectType", uint8_t{1});                // ECC_WorldDynamic
+    eng::Call(sphere, "SetCollisionResponseToAllChannels", uint8_t{0});     // ECR_Ignore
+    eng::Call(sphere, "SetCollisionResponseToChannel", type, uint8_t{2});   // ECR_Block
+    eng::Call(sphere, "SetCollisionEnabled", uint8_t{3});                   // QueryAndPhysics
+    eng::Call(ball, "SetActorEnableCollision", uint8_t{1});
+}
+}  // namespace
 
 int LiveBall(int owner, const std::string& lookJson, const std::string& name, bool realSkin, bool collide) {
     ghostdata::Replay replay;
@@ -855,8 +849,12 @@ int LiveBall(int owner, const std::string& lookJson, const std::string& name, bo
         }
     }
     const int id = PlayerBallFor(owner, replay, realSkin);
-    if (id && collide) {
-        if (Obj ball = draw::ActorOf(owner, id)) eng::Call(ball, "SetActorEnableCollision", uint8_t{1});
+    if (!id) return 0;
+    std::erase_if(gLive, [](const auto& live) { return !draw::ActorOf(live.first.first, live.first.second); });
+    std::string why;
+    if (collide) {                              // as Draw::Collide: never on a map with a leaderboard
+        if (race::OwnUnpublishedMapHere(&why)) gLive[{owner, id}].solid = true;
+        else hostlog::Warn("ghosts: a live ball stays unsolid: " + why);
     }
     return id;
 }
@@ -898,6 +896,10 @@ bool MoveLiveBall(int owner, int id, double x, double y, double z, double vx, do
     move.Set("bSweep", uint8_t{0});
     move.Set("bTeleport", uint8_t{1});
     eng::Invoke(ball, move);
+    if (st.solid) {                             // not before: it is made where the player's ball may be
+        st.solid = false;
+        MakeSolid(ball);
+    }
     eng::Params target(eng::FunctionOn(ball, "UpdateTargetTransform"));
     target.Set("TargetLocation", LiveVec3{x, y, z});
     target.Set("TargetVelocity", LiveVec3{vx, vy, vz});
