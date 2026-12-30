@@ -10,6 +10,7 @@
 #include "sandbox.hpp"
 #include "draw.hpp"
 #include "postprocess.hpp"
+#include "sky.hpp"
 #include "ghosts.hpp"
 #include "steam.hpp"
 #include "tracks.hpp"
@@ -118,6 +119,7 @@ void HostFrame(float dt) {
     lobby::Frame();
     createpage::Frame();
     race::Frame();
+    sky::Frame();                   // plugin sky domes
     runs::Frame();                  // the player's own recent runs (after race: it reads the run)
     localrecords::Frame();          // the game's records cleared for a plugin, once their map is raced
     splitref::Frame();              // a plugin's split reference in the timer's delta box (after runs: the finish)

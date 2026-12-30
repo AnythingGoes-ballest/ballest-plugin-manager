@@ -268,6 +268,19 @@ Windows device name (`CON`, `NUL`, ...) reads nothing, and so does a missing fil
 string text = Plugins::ReadFile("data/routes.txt");
 array<string>@ lines = text.split("\n");
 
+== Plugins::ListFiles
+The names of the files in the plugin's own folder or a subfolder of it (`"skies"`), sorted; subfolders themselves
+aren't listed. Paths follow the same rules as `Plugins::ReadFile`: a path with `..`, a drive, a leading slash or a
+Windows device name lists nothing.
+--
+array<string>@ files = Plugins::ListFiles("skies");
+for (uint i = 0; i < files.length(); i++)
+{
+    string name = files[i];
+    if (name.length() > 4 && name.substr(name.length() - 4) == ".png")
+        Log::Info(name);
+}
+
 == Plugins::Base64Ints
 Numbers packed as base64, for compact data files: little-endian integers of `bytes` each, `1` (0 to 255), `2`
 (signed 16-bit) or `4` (signed 32-bit); any other `bytes` reads as 1. Characters that aren't base64 are skipped.
@@ -1648,6 +1661,43 @@ plugin's responsibility. Requires host 0.37.0.
 if (everyoneReady && !Race::StartLocal())
     Log::Warn("the local race was not ready to start");
 
+== Race::Phase
+The run's phase from the game's own run state: 0 idle (on the pre-race screen), 1 countdown, 2 running, 3 finished or
+4 cancelled; -1 off a track.
+--
+if (Race::Phase() == 0)
+    readyWindow.visible = true;
+
+== Race::IsCountingDown
+Whether the run is in its countdown (the game's own countdown after Play). Same as `Race::Phase() == 1`.
+--
+if (Race::IsCountingDown())
+    Log::Info("starting...");
+
+== Race::RequestStart
+Presses the game's own Play action for the track on screen, the same request the pre-race Play button makes. True when
+the request is accepted, or when the attempt is already counting down or running. False off a track, in the editor,
+after a finish, or if the game refuses it.
+--
+if (Race::OnTrack() && Race::Phase() == 0)
+    Race::RequestStart();
+
+== Race::HoldStart
+Hides (`true`) or shows (`false`) the pre-race Play menu while waiting to start, so the player cannot start the race
+early; `Race::RequestStart` still starts it. Scoped to the plugin: the menu comes back when released (if still on the
+pre-race screen) or when the plugin stops.
+--
+Race::HoldStart(true);        // keep the Play menu hidden while readying up
+// ...
+Race::HoldStart(false);
+
+== Race::Restart
+Restarts the race from the course start, as the restart key does (the controller's `ManuallyRestartBall`). False off a
+track or in the editor.
+--
+if (Input::Pressed(Input::R))
+    Race::Restart();
+
 == Race::BallPosition
 Where the ball being played is: in a race, and in the track editor's test runs. False when there's none (the main
 menu, or editing). Requires host 0.15.2.
@@ -1711,6 +1761,15 @@ before such a run starts is given back, and that run doesn't go to a leaderboard
 --
 Race::HideBall(true);
 Race::FreezeBall(true);       // in an editor test run: the ball waits, hidden, where it is
+
+== Race::ForceFreeCam
+Puts the player into the game's own free camera (the inspect camera toggled with T on a track) and keeps them there
+while `true`: if they leave it or the map changes, it is entered again. `false` returns the camera to the ball when no
+plugin holds it. Scoped to the plugin and released when it stops. The ball is left where it is (hide or freeze it
+separately with `Race::HideBall` / `Race::FreezeBall`).
+--
+Race::HideBall(true);
+Race::ForceFreeCam(true);      // spectate from the free camera
 
 == Race::RollCamera
 Rolls the player's camera by `degrees` around the direction it looks (180: upside down), until set back to 0 or the
@@ -2874,6 +2933,30 @@ Shows or hides the name over a ball from `PlayerBall`.
 --
 Ghosts::ShowBallName(ball, false);
 
+== Ghosts::MyLook
+The local player's public ball look as a compact JSON token (ball skin material, special skin class, accessory mesh and
+basic-ball finish preferences), short enough to send in a plugin message. `LiveBall` accepts it as its `look`
+argument.
+--
+string look = Ghosts::MyLook();
+Together::SendPluginMessage("ball-look", look);
+
+== Ghosts::LiveBall
+A live ball: the game's player ball (`BP_NonPlayerRollingBall`) dressed from a look token (from `Ghosts::MyLook`, or
+the game's own ghost JSON field names) with a name tag over it, for showing other players in real time. `realSkin`
+wears the player's own skin fully opaque instead of the game's rival-ghost look; `collide` lets the ball block the
+player's ball. Returns a `Draw` id (show, hide and remove it like a shape), or 0 if it couldn't be made. Drive it with
+`MoveLiveBall`.
+--
+string look = Together::LastMessage();
+int ball = Ghosts::LiveBall(look, "Baxuvis", true, false);
+
+== Ghosts::MoveLiveBall
+Moves a ball from `LiveBall` to `x, y, z` (cm) with velocity `vx, vy, vz` (cm/s) and rolls it to match its horizontal
+speed. Call it every frame. False if the ball is gone.
+--
+Ghosts::MoveLiveBall(ball, x, y, z, vx, vy, vz);
+
 == Ghosts::CrowdCreate
 A crowd: many ghosts' balls drawn at once, for thousands of them, where a ball each would be too many objects. The
 balls are glowing spheres of `radius`, in colour groups (`palette`: red, green, blue for each group). Returns a
@@ -3612,6 +3695,51 @@ PostProcess::SetWeight(Intensity / 100);
 Takes the filter off: everything this plugin set goes.
 --
 PostProcess::Clear();
+
+@@ Sky
+A 360-degree custom skybox: an equirectangular PNG or JPG panorama shown on a huge dome around the camera, with the
+map's own sky hidden while it is active. The dome is a GLB UV sphere rendered with an unlit material from the plugin's
+cooked content (its assets/ container, under /Game/Mods/<mod>/). The picture and mesh are loaded at runtime; changing
+the image needs no new container. One sky shows at a time (the plugin that last called SetPanorama); Clear() or
+stopping the plugin restores the map's own sky.
+
+== Sky::SetPanorama
+Starts (or updates) this plugin's sky: `image` is a PNG or JPG equirectangular panorama (2:1) and `mesh` is a GLB UV
+sphere with standard equirectangular UVs, both paths inside the plugins folder (for example from `Plugins::Folder()`);
+`material` is the plugin's cooked material asset under `/Game/Mods/<mod>/` with a texture parameter named `Panorama`
+(and optional `Exposure` and `Tint` parameters). Returns false if a file is missing or the material path isn't a
+`/Game/Mods/` asset. Apply it on a track; the dome follows the camera and is rebuilt when the map changes.
+--
+Sky::SetPanorama(Plugins::Folder() + "skies/sunset.png", Plugins::Folder() + "models/sky_dome.glb",
+                 "/Game/Mods/custom_sky/M_Sky_Panorama.M_Sky_Panorama");
+
+== Sky::SetExposure
+Sets the brightness of the panorama, as the material's `Exposure` scalar parameter (1 is as authored). False if the
+value is out of range or the plugin has no sky.
+--
+Sky::SetExposure(1.5);
+
+== Sky::SetTint
+Tints the panorama, as the material's `Tint` vector parameter (red, green, blue multipliers; 1, 1, 1 leaves it
+unchanged). False if the plugin has no sky.
+--
+Sky::SetTint(0.8, 0.9, 1.2);       // cooler
+
+== Sky::SetRadius
+Sets the dome radius around the camera, in cm (default 15000, allowed 100 to 5000000). Smaller fits inside structures,
+larger sits farther back. False if out of range or the plugin has no sky.
+--
+Sky::SetRadius(60000);             // 600 m radius
+
+== Sky::SetYaw
+Turns the panorama around the vertical axis by `degrees`. False if the plugin has no sky.
+--
+Sky::SetYaw(90);
+
+== Sky::Clear
+Removes this plugin's sky and restores the map's own sky. The dome is removed; a new map starts without it.
+--
+Sky::Clear();
 
 @@ Camera
 Looking through a camera of your own, and where things are on screen. Everything here needs host 0.14.0.

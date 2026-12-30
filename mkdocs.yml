@@ -91,6 +91,7 @@ nav:
       - Draw: reference/api/draw.md
       - Camera: reference/api/camera.md
       - PostProcess: reference/api/postprocess.md
+      - Sky: reference/api/sky.md
       - Screen: reference/api/screen.md
       - Together: reference/api/together.md
       - Data: reference/api/data.md

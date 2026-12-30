@@ -73,6 +73,14 @@ bool PlaceBallFor(int owner, int id, const ghostdata::Replay& replay, double t);
 // component by the game's ghost settings every frame, so that is left alone).
 bool ShowPlayerName(int owner, int id, bool shown);
 
+// Live balls: the local player's public look (a compact JSON token) and the game's player ball driven live.
+std::string MyLook();
+// A live ball dressed from a look token (from MyLook) or the game's ghost JSON field names. realSkin: the player's
+// own skin at full opacity; collide: whether the ball blocks the player's ball. A Draw id, or 0.
+int LiveBall(int owner, const std::string& lookJson, const std::string& name, bool realSkin, bool collide);
+// Moves a live ball (cm) and rolls it to match its horizontal velocity (cm/s). False if the ball is gone.
+bool MoveLiveBall(int owner, int id, double x, double y, double z, double vx, double vy, double vz);
+
 // A crowd: many ghosts' balls drawn as a few instanced meshes (one per colour group), all placed natively in one call
 // a frame. For thousands of balls, where a shape or a player ball each would be too many objects. A Draw id.
 int CrowdCreate(int owner, double radius, const std::vector<float>& palette);   // palette: r, g, b per group

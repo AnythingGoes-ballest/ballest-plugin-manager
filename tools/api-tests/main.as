@@ -402,6 +402,7 @@ void Update(float dt)
 int pstep = 0;
 double pt = 0;
 string localStartMap = "";
+string syncStartMap = "";
 
 void Register()
 {
@@ -466,6 +467,20 @@ void Register()
             level = "local:" + localStartMap;
             OpenLevel();
             pstep = 12;
+            pt = Host::Time();
+        }
+        return OnLevel() && Race::TrackKey().findFirst("custom:local:") == 0 && Host::Time() - pt > 8;
+    }, 60);
+    // A plugin-owned unpublished map on its pre-race screen, for synchronized starts and the forced free camera.
+    AddPhase("syncstart", function() {
+        if (pstep != 14)
+        {
+            syncStartMap = Tracks::CreateTemporaryMap("api test sync start", Plugins::ReadFile("localstart_test.balledit"));
+            if (syncStartMap == "")
+                return false;
+            level = "local:" + syncStartMap;
+            OpenLevel();
+            pstep = 14;
             pt = Host::Time();
         }
         return OnLevel() && Race::TrackKey().findFirst("custom:local:") == 0 && Host::Time() - pt > 8;
@@ -989,6 +1004,30 @@ void RegisterCore()
         // True only over the game: inside the screen, from 0 to its size.
         array<string> c = {Is(!got || (x >= 0 && y >= 0 && (!sized || (x < sw && y < sh))), "Input::MousePosition " + x + "," + y + " true outside the screen " + sw + "x" + sh),
                            Is(wheel == wheel && wheel > -1000 && wheel < 1000, "Input::Wheel " + wheel)};
+        return All(c);
+    });
+    Add("core", "Plugins::ListFiles", "Plugins::ListFiles", function() {
+        array<string>@ root = Plugins::ListFiles();
+        array<string>@ skies = Plugins::ListFiles("skies");
+        array<string>@ bad = Plugins::ListFiles("../");
+        array<string> c = {Is(root.find("info.toml") >= 0, "Plugins::ListFiles() has no info.toml"),
+                           Is(root.find("main.as") >= 0, "Plugins::ListFiles() has no main.as"),
+                           Is(skies.length() == 0, "Plugins::ListFiles('skies') found files in an absent folder"),
+                           Is(bad.length() == 0, "Plugins::ListFiles('../') not empty")};
+        return All(c);
+    });
+    Add("core", "Sky panorama state", "Sky::SetPanorama,Sky::SetExposure,Sky::SetTint,Sky::SetRadius,Sky::SetYaw,Sky::Clear", function() {
+        string folder = Plugins::Folder();
+        array<string> c = {
+            Is(Sky::SetPanorama(folder + "test.png", folder + "cube.obj", "/Game/Mods/api_tests/M_Sky.M_Sky"), "Sky::SetPanorama false"),
+            Is(!Sky::SetPanorama(folder + "missing.png", folder + "cube.obj", "/Game/Mods/api_tests/M_Sky.M_Sky"), "Sky::SetPanorama with a missing image true"),
+            Is(!Sky::SetPanorama(folder + "test.png", folder + "cube.obj", "/Game/Other/M_Sky.M_Sky"), "Sky::SetPanorama outside /Game/Mods/ true"),
+            Is(Sky::SetExposure(1.25), "Sky::SetExposure false"), Is(!Sky::SetExposure(-1), "Sky::SetExposure(-1) true"),
+            Is(Sky::SetTint(0.8, 0.9, 1.1), "Sky::SetTint false"),
+            Is(Sky::SetRadius(20000), "Sky::SetRadius false"), Is(!Sky::SetRadius(0), "Sky::SetRadius(0) true"),
+            Is(Sky::SetYaw(45), "Sky::SetYaw false")};
+        Sky::Clear();
+        c.insertLast(Is(!Sky::SetExposure(1), "Sky::SetExposure after Sky::Clear true"));
         return All(c);
     });
 }
@@ -2380,6 +2419,20 @@ void RegisterTrack()
         Draw::Remove(id);
         return All(c);
     });
+    Add("track", "Ghosts live balls", "Ghosts::MyLook,Ghosts::LiveBall,Ghosts::MoveLiveBall", function() {
+        string look = Ghosts::MyLook();
+        if (look.findFirst("\"s\"") < 0)
+            return "Ghosts::MyLook token: " + look;
+        int id = Ghosts::LiveBall(look, "api live", true, false);
+        if (id <= 0)
+            return "Ghosts::LiveBall " + id;
+        double x = 0, y = 0, z = 0;
+        Race::BallPosition(x, y, z);
+        array<string> c = {Is(Ghosts::MoveLiveBall(id, x, y, z + 80, 40, 0, 0), "Ghosts::MoveLiveBall false"),
+                           Is(!Ghosts::MoveLiveBall(999999, 0, 0, 0, 0, 0, 0), "Ghosts::MoveLiveBall of a missing ball true")};
+        Draw::Remove(id);
+        return All(c);
+    });
     Add("track", "Ghosts crowd", "Ghosts::CrowdCreate,Ghosts::CrowdMembers,Ghosts::CrowdSkins,Ghosts::CrowdTrails,Ghosts::CrowdTrailsUpTo,Ghosts::CrowdShowTrails,Ghosts::CrowdTimes,Ghosts::CrowdPlace", function() {
         array<float> palette = {1, 0, 0, 0, 0, 1};
         int id = Ghosts::CrowdCreate(40, palette);
@@ -3281,6 +3334,101 @@ void RegisterRace()
         }
         return Race::IsPractice() ? PASS : WAIT;
     }, 8);
+
+    Add("syncstart", "Race::Phase, HoldStart and RequestStart", "Race::Phase,Race::IsCountingDown,Race::RequestStart,Race::HoldStart", function() {
+        if (step == 0)
+        {
+            array<string> c = {Is(Race::Phase() == 0, "Race::Phase before Play " + Race::Phase()),
+                               Is(!Race::IsCountingDown(), "Race::IsCountingDown before Play true"),
+                               Is(Race::HoldStart(true), "Race::HoldStart(true) false")};
+            string r = All(c);
+            if (r != PASS)
+            {
+                Race::HoldStart(false);
+                return r;
+            }
+            if (!Race::RequestStart())
+            {
+                Race::HoldStart(false);
+                return "Race::RequestStart false on the pre-race screen";
+            }
+            step = 1;
+            t0 = Host::Time();
+            return WAIT;
+        }
+        int phase = Race::Phase();
+        if (phase == 1)
+        {
+            bool counting = Race::IsCountingDown();
+            Race::HoldStart(false);
+            return Is(counting, "Race::IsCountingDown false in phase 1");
+        }
+        if (phase == 2)
+        {
+            Race::HoldStart(false);
+            return PASS;
+        }
+        return Elapsed() > 5 ? "Race::RequestStart: phase " + phase : WAIT;
+    });
+
+    Add("syncstart", "Race::Restart", "Race::Restart", function() {
+        if (step == 0)
+        {
+            if (!Race::IsActive() || Race::Phase() != 2)
+                return Elapsed() > 8 ? "the race did not run before Race::Restart: phase " + Race::Phase() : WAIT;
+            id1 = Race::RunId();
+            if (!Race::Restart())
+                return "Race::Restart false";
+            step = 1;
+            t0 = Host::Time();
+            return WAIT;
+        }
+        if (Race::Phase() == 1 || Race::Phase() == 2)
+        {
+            if (Race::RunId() >= 0 && Race::RunId() != id1)
+                return PASS;
+        }
+        return Elapsed() > 5 ? "Race::Restart: run " + Race::RunId() + " still (was " + id1 + ")" : WAIT;
+    });
+
+    Add("syncstart", "Race::ForceFreeCam enters the free camera", "Race::ForceFreeCam", function() {
+        if (step == 0)
+        {
+            if (!Race::ForceFreeCam(true))
+                return "Race::ForceFreeCam(true) false";
+            step = 1;
+            t0 = Host::Time();
+            return WAIT;
+        }
+        if (step == 1)
+        {
+            if (!Camera::Inspecting())
+                return Elapsed() > 3 ? "Race::ForceFreeCam(true): Camera::Inspecting still false" : WAIT;
+            if (!Race::ForceFreeCam(false))
+                return "Race::ForceFreeCam(false) false";
+            step = 2;
+            t0 = Host::Time();
+            return WAIT;
+        }
+        if (step == 2)
+        {
+            if (Camera::Inspecting())
+                return Elapsed() > 3 ? "Race::ForceFreeCam(false): still in the free camera" : WAIT;
+            bool removed = Tracks::RemoveTemporaryMap(syncStartMap);
+            syncStartMap = "";
+            level = ChooseLevel();
+            OpenLevel();
+            if (!removed)
+                return "the sync start test map was not removed";
+            step = 3;
+            t0 = Host::Time();
+            return WAIT;
+        }
+        if (!OnLevel() || Race::IsActive() || Tracks::OpenState() == "opening" || Elapsed() < 4)
+            return Elapsed() > 20 ? "the phase's track did not open again after the sync start tests" : WAIT;
+        pt = Host::Time();
+        return PASS;
+    }, 30);
 }
 
 // --- workshop: a custom track -------------------------------------------------------------------------------------------------

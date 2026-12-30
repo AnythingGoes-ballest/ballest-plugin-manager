@@ -16,6 +16,7 @@
 
 #include "engine.hpp"
 #include "game.hpp"
+#include "json.hpp"
 #include "log.hpp"
 #include "cosmetics.hpp"
 #include "draw.hpp"
@@ -754,6 +755,156 @@ bool ShowPlayerName(int owner, int id, bool shown) {
     Obj label = ball ? eng::ReadObj(ball, "PlayerLabel") : nullptr;
     Obj widget = label ? eng::Call(label, "GetUserWidgetObject").ReturnObj() : nullptr;
     return widget && eng::Call(widget, "SetRenderOpacity", shown ? 1.0f : 0.0f).Invoked();
+}
+
+// --- live balls ---
+namespace {
+
+// An object as the game writes it into its ghost JSON: "/Script/Engine.Class'/Game/...'" or "None".
+std::string LookValue(Obj o) { return o ? eng::PathOf(eng::ClassOf(o)) + "'" + eng::PathOf(o) + "'" : "None"; }
+
+std::string LookJsonText(const std::string& s) {
+    std::string out = "\"";
+    for (char c : s) {
+        if (c == '"' || c == '\\') out += '\\';
+        if (static_cast<unsigned char>(c) < 0x20) continue;
+        out += c;
+    }
+    return out + "\"";
+}
+
+struct LiveQuat {
+    double x = 0, y = 0, z = 0, w = 1;
+};
+struct LiveRot {
+    double pitch = 0, yaw = 0, roll = 0;
+};
+struct LiveVec3 {
+    double x = 0, y = 0, z = 0;
+};
+
+struct LiveBallState {
+    LiveQuat q;                     // rolling orientation
+    LiveRot rot;                    // the same as a rotator, for the blueprint
+    double last = -1;               // game seconds of the last MoveLiveBall
+};
+std::map<std::pair<int, int>, LiveBallState> gLive;
+
+LiveRot QuatToRot(const LiveQuat& q) {
+    Obj math = eng::FindCdo("KismetMathLibrary");
+    if (!math) return LiveRot{};
+    return eng::Call(math, "Quat_Rotator", q).ReturnAs<LiveRot>(LiveRot{});
+}
+
+}  // namespace
+
+std::string MyLook() {
+    std::string skin = "None", special = "None", accessory = "None";
+    bool texture = true, gloss = true;
+    double slider = 0;
+    Obj controller = game::PlayerController();
+    Obj gi = controller ? eng::Call(eng::FindCdo("GameplayStatics"), "GetGameInstance", controller).ReturnObj() : nullptr;
+    Obj profile = nullptr;
+    if (gi) {
+        eng::Params get(eng::FunctionOn(gi, "GetCleanBallerProfile"));
+        if (get.Fn() && eng::Invoke(gi, get)) profile = get.GetObj("CleanProfile");
+    }
+    if (profile) {
+        if (Obj s = eng::ReadObj(profile, "DefaultBallSkin")) {
+            skin = LookValue(eng::ReadObj(s, "SkinMaterial"));
+            special = LookValue(eng::ReadObj(s, "?SpecialSkinClass"));
+        }
+        if (Obj a = eng::ReadObj(profile, "DefaultAccessory")) accessory = LookValue(eng::ReadObj(a, "AccessoryMesh"));
+        struct Prefs {
+            uint8_t texture, gloss, pad[6];
+            double slider;
+        } prefs{};
+        if (eng::ReadBytes(profile, "BallerSkinPreferences", &prefs, sizeof prefs)) {
+            texture = prefs.texture != 0;
+            gloss = prefs.gloss != 0;
+            slider = prefs.slider;
+        }
+    }
+    char num[48];
+    std::snprintf(num, sizeof num, "%.6f", slider);
+    return std::string("{\"s\":") + LookJsonText(skin) + ",\"p\":" + LookJsonText(special) + ",\"a\":" + LookJsonText(accessory) +
+           ",\"t\":" + (texture ? "true" : "false") + ",\"g\":" + (gloss ? "true" : "false") + ",\"v\":" + num + "}";
+}
+
+int LiveBall(int owner, const std::string& lookJson, const std::string& name, bool realSkin, bool collide) {
+    ghostdata::Replay replay;
+    replay.name = name;
+    json::Value root;
+    std::string error;
+    if (!lookJson.empty() && json::Parse(lookJson, root, error) && root.type == json::Value::Object) {
+        replay.look.skinMaterial = root.Str("s", root.Str("skinMaterial"));
+        replay.look.ghostSkinMaterial = root.Str("ghostSkinMaterial");
+        replay.look.specialSkinClass = root.Str("p", root.Str("?SpecialSkinClass"));
+        replay.look.accessory = root.Str("a", root.Str("accessory"));
+        replay.look.accessoryGhostMaterial = root.Str("accessoryGhostMaterial");
+        const json::Value* prefs = root.Get("ballerSkinPrefs");
+        if (prefs && prefs->type == json::Value::Object) {
+            if (const json::Value* t = prefs->Get("bBasicBallTexture")) replay.look.basicTexture = t->type == json::Value::Bool && t->boolean;
+            if (const json::Value* g = prefs->Get("bBasicBallGloss")) replay.look.basicGloss = g->type == json::Value::Bool && g->boolean;
+            if (const json::Value* s = prefs->Get("basicBallTextureSliderValue"))
+                replay.look.textureSlider = s->type == json::Value::Number ? s->number : 0;
+        } else {
+            if (const json::Value* t = root.Get("t")) replay.look.basicTexture = t->type == json::Value::Bool && t->boolean;
+            if (const json::Value* g = root.Get("g")) replay.look.basicGloss = g->type == json::Value::Bool && g->boolean;
+            if (const json::Value* s = root.Get("v")) replay.look.textureSlider = s->type == json::Value::Number ? s->number : 0;
+        }
+    }
+    const int id = PlayerBallFor(owner, replay, realSkin);
+    if (id && collide) {
+        if (Obj ball = draw::ActorOf(owner, id)) eng::Call(ball, "SetActorEnableCollision", uint8_t{1});
+    }
+    return id;
+}
+
+bool MoveLiveBall(int owner, int id, double x, double y, double z, double vx, double vy, double vz) {
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || !std::isfinite(vx) || !std::isfinite(vy) || !std::isfinite(vz))
+        return false;
+    Obj ball = draw::ActorOf(owner, id);
+    if (!ball) {
+        gLive.erase({owner, id});
+        return false;
+    }
+    LiveBallState& st = gLive[{owner, id}];
+    const double now = game::Seconds();
+    double dt = st.last >= 0 ? now - st.last : 0;
+    if (dt < 0 || dt > 0.25) dt = 0;
+    st.last = now;
+    const double speed = std::sqrt(vx * vx + vy * vy);
+    if (dt > 0 && speed > 1.0) {
+        // Rolling without slipping: axis (-vy, vx, 0), angle = speed * dt / radius.
+        constexpr double kLiveBallRadius = 47.5;
+        const double angle = speed * dt / kLiveBallRadius, half = angle * 0.5, s = std::sin(half);
+        const LiveQuat d{-vy / speed * s, vx / speed * s, 0, std::cos(half)};
+        const LiveQuat& q = st.q;
+        LiveQuat r;
+        r.w = d.w * q.w - d.x * q.x - d.y * q.y - d.z * q.z;
+        r.x = d.w * q.x + d.x * q.w + d.y * q.z - d.z * q.y;
+        r.y = d.w * q.y - d.x * q.z + d.y * q.w + d.z * q.x;
+        r.z = d.w * q.z + d.x * q.y - d.y * q.x + d.z * q.w;
+        const double len = std::sqrt(r.x * r.x + r.y * r.y + r.z * r.z + r.w * r.w);
+        if (len > 1e-9) {
+            r.x /= len; r.y /= len; r.z /= len; r.w /= len;
+        }
+        st.q = r;
+        st.rot = QuatToRot(st.q);
+    }
+    eng::Params move(eng::FunctionOn(ball, "K2_SetActorLocation"));
+    move.Set("NewLocation", LiveVec3{x, y, z});
+    move.Set("bSweep", uint8_t{0});
+    move.Set("bTeleport", uint8_t{1});
+    eng::Invoke(ball, move);
+    eng::Params target(eng::FunctionOn(ball, "UpdateTargetTransform"));
+    target.Set("TargetLocation", LiveVec3{x, y, z});
+    target.Set("TargetVelocity", LiveVec3{vx, vy, vz});
+    target.Set("TargetBallAxisRotation", st.rot);
+    const double yaw = speed > 1.0 ? std::atan2(vy, vx) * 180.0 / 3.14159265358979 : 0.0;
+    target.Set("TargetControlRotation", LiveRot{0, yaw, 0});
+    return eng::Invoke(ball, target);
 }
 
 // --- crowds ---

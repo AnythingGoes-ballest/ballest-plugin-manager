@@ -158,6 +158,7 @@ The local copy serves them from disk through its `release_base`, which the host 
 | `src/host/menubutton.cpp` | Plugin entries in the main menu's own list (`UI::AddMenuButton`) |
 | `src/host/campaigns.*` | Custom campaigns: the "custom campaigns" tab in the play page's sidebar (a clone of the game's own tab widget), the campaign list and each campaign's screen in the play page's body, and the menu's back button and Escape stepping from a campaign back to the list |
 | `src/host/draw.*` | Shapes plugins draw in the world (tubes, balls, glow and glass), models made solid on the player's own never-published maps, and the camera a plugin takes |
+| `src/host/sky.*` | Custom skyboxes (`Sky::`): a plugin's panorama on a dome around the camera, with the map's own sky hidden while active |
 | `src/host/steam.*` | Steam's flat API: leaderboards, their entries and attached files (UGC), workshop search |
 | `src/host/ghostdata.*` | Replay JSON parsed into samples, looks and splits; positions and checkpoint orders |
 | `src/host/ghosts.*` | Loading a leaderboard's runs (paged, downloaded in parallel, parsed on worker threads), player balls, crowds |

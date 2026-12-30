@@ -26,6 +26,7 @@
 #include "cosmetics.hpp"
 #include "draw.hpp"
 #include "postprocess.hpp"
+#include "sky.hpp"
 #include "prefabs.hpp"
 #include "ghosts.hpp"
 #include "ghostdata.hpp"
@@ -818,6 +819,7 @@ bool EditorTyping() {
 }
 std::wstring PluginFile(const std::string& path, bool* ok);
 std::string PluginReadFile(const std::string& file);
+CScriptArray* PluginListFiles(const std::string& folder);
 CScriptArray* Base64Ints(const std::string& b64, int bytes);
 // A game texture ("/Game/...") as it is, or a PNG inside the plugins folder; "" if it is neither.
 std::string IconPath(const std::string& icon) {
@@ -914,6 +916,7 @@ void RegisterCore() {
     Global("void OpenFolder()", asFUNCTION(plugins::OpenFolder));
     Global("string Folder()", asFUNCTION(PluginFolder));
     Global("string ReadFile(const string &in file)", asFUNCTION(PluginReadFile));
+    Global("array<string>@ ListFiles(const string &in folder = \"\")", asFUNCTION(PluginListFiles));
     Global("array<int>@ Base64Ints(const string &in b64, int bytes)", asFUNCTION(Base64Ints));
     Global("void UpdateHost()", asFUNCTION(UpdateHost));
     Global("void ShowManager(bool)", asFUNCTION(PluginShowManager));
@@ -1200,6 +1203,22 @@ bool RaceStartLocal() {
     plugins::GameWork work;
     return race::StartLocal();
 }
+bool RaceRequestStart() {
+    plugins::GameWork work;
+    return race::RequestStart();
+}
+bool RaceHoldStart(bool hold) {
+    plugins::GameWork work;
+    return race::HoldStart(plugins::Current(), hold);
+}
+bool RaceRestart() {
+    plugins::GameWork work;
+    return race::Restart();
+}
+bool RaceForceFreeCam(bool on) {
+    plugins::GameWork work;
+    return race::ForceFreeCam(plugins::Current(), on);
+}
 
 // Hud: Elements() takes a snapshot the other getters answer from, so a plugin walking the list sees one HUD.
 std::vector<hud::Element> gHudSnapshot;
@@ -1257,6 +1276,12 @@ void RegisterRace() {
     Global("bool LoadBall(const string &in, bool momentum = true)", asFUNCTION(RaceLoadBall));
     Global("void StartPractice()", asFUNCTION(RaceStartPractice));
     Global("bool StartLocal()", asFUNCTION(RaceStartLocal));
+    Global("int Phase()", asFUNCTION(race::RunPhase));
+    Global("bool IsCountingDown()", asFUNCTION(race::CountingDown));
+    Global("bool RequestStart()", asFUNCTION(RaceRequestStart));
+    Global("bool HoldStart(bool hold)", asFUNCTION(RaceHoldStart));
+    Global("bool Restart()", asFUNCTION(RaceRestart));
+    Global("bool ForceFreeCam(bool on)", asFUNCTION(RaceForceFreeCam));
     Global("bool IsPractice()", asFUNCTION(race::Practice));
     Global("void HideBall(bool)", asFUNCTION(RaceHideBall));
     Global("void FreezeBall(bool)", asFUNCTION(RaceFreezeBall));
@@ -1623,6 +1648,25 @@ std::string PluginReadFile(const std::string& file) {
     std::erase(text, '\r');                     // (Windows line ends: scripts split on "\n" only)
     return text;
 }
+CScriptArray* PluginListFiles(const std::string& folder) {
+    CScriptArray* array = CScriptArray::Create(e->GetTypeInfoByDecl("array<string>"));
+    const std::wstring dir = folder.empty() ? plugins::CurrentDir() : OwnFile(folder);
+    if (dir.empty()) return array;
+    WIN32_FIND_DATAW fd;
+    HANDLE find = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    if (find == INVALID_HANDLE_VALUE) return array;
+    std::vector<std::string> names;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        names.push_back(eng::Narrow(fd.cFileName, static_cast<int>(wcslen(fd.cFileName))));
+    } while (FindNextFileW(find, &fd));
+    FindClose(find);
+    std::sort(names.begin(), names.end());
+    array->Resize(static_cast<asUINT>(names.size()));
+    for (size_t i = 0; i < names.size(); ++i)
+        *static_cast<std::string*>(array->At(static_cast<asUINT>(i))) = names[i];
+    return array;
+}
 int GhostsPlayerBall(int i, bool realSkin) {
     plugins::GameWork work;
     return i < 0 ? 0 : ghosts::PlayerBall(plugins::Current(), static_cast<size_t>(i), realSkin);
@@ -1778,6 +1822,35 @@ int DrawModel(const std::string& file) {
     const int id = draw::Model(plugins::Current(), text, &error);
     if (!id) hostlog::Write("warn", plugins::CurrentId(), "draw: " + file + ": the model is not valid (" + error + ")");
     return id;
+}
+bool SkySetPanorama(const std::string& image, const std::string& mesh, const std::string& material) {
+    bool okImage = false, okMesh = false;
+    const std::wstring img = PluginFile(image, &okImage);
+    const std::wstring msh = PluginFile(mesh, &okMesh);
+    if (!okImage || !okMesh) return false;
+    if (material.rfind("/Game/Mods/", 0) != 0) return false;
+    plugins::GameWork work;
+    return sky::SetPanorama(plugins::Current(), img, msh, eng::Widen(material));
+}
+bool SkySetExposure(double exposure) {
+    plugins::GameWork work;
+    return sky::SetExposure(plugins::Current(), exposure);
+}
+bool SkySetTint(double r, double g, double b) {
+    plugins::GameWork work;
+    return sky::SetTint(plugins::Current(), r, g, b);
+}
+bool SkySetRadius(double radius) {
+    plugins::GameWork work;
+    return sky::SetRadius(plugins::Current(), radius);
+}
+bool SkySetYaw(double degrees) {
+    plugins::GameWork work;
+    return sky::SetYaw(plugins::Current(), degrees);
+}
+void SkyClear() {
+    plugins::GameWork work;
+    sky::Clear(plugins::Current());
 }
 bool DrawCollide(int id, bool on) {
     plugins::GameWork work;         // cooking the collision of a whole track's triangles is the host's time
@@ -2327,6 +2400,13 @@ void RegisterGhosts() {
     Global("bool Set(const string &in, double x, double y = 0, double z = 0, double w = 1)", asFUNCTION(PostProcessSet));
     Global("bool SetWeight(double)", asFUNCTION(PostProcessWeight));
     Global("void Clear()", asFUNCTION(PostProcessClear));
+    e->SetDefaultNamespace("Sky");
+    Global("bool SetPanorama(const string &in image, const string &in mesh, const string &in material)", asFUNCTION(SkySetPanorama));
+    Global("bool SetExposure(double exposure)", asFUNCTION(SkySetExposure));
+    Global("bool SetTint(double r, double g, double b)", asFUNCTION(SkySetTint));
+    Global("bool SetRadius(double cm)", asFUNCTION(SkySetRadius));
+    Global("bool SetYaw(double degrees)", asFUNCTION(SkySetYaw));
+    Global("void Clear()", asFUNCTION(SkyClear));
     e->SetDefaultNamespace("Camera");
     Global("bool Shake(double scale = 1)", asFUNCTION(CameraShake));
     Global("bool Project(double, double, double, float &out, float &out)", asFUNCTION(CameraProject));
@@ -2632,6 +2712,18 @@ std::string GhostsReplayName(int id) {
     const HeldReplay* held = LiveHeldReplay(id);
     return held ? held->replay.name : "";
 }
+std::string GhostsMyLook() {
+    plugins::GameWork work;
+    return ghosts::MyLook();
+}
+int GhostsLiveBall(const std::string& look, const std::string& name, bool realSkin, bool collide) {
+    plugins::GameWork work;
+    return ghosts::LiveBall(plugins::Current(), look, name, realSkin, collide);
+}
+bool GhostsMoveLiveBall(int id, double x, double y, double z, double vx, double vy, double vz) {
+    plugins::GameWork work;
+    return ghosts::MoveLiveBall(plugins::Current(), id, x, y, z, vx, vy, vz);
+}
 
 bool RaceSetSplitReference(const std::string& key, const CScriptArray* splits, double total) {
     std::string error;
@@ -2735,6 +2827,9 @@ void RegisterSources() {
     Global("bool PlaceReplayBall(int id, double time)", asFUNCTION(GhostsPlaceReplayBall));
     Global("double ReplayTime(int id)", asFUNCTION(GhostsReplayTime));
     Global("string ReplayName(int id)", asFUNCTION(GhostsReplayName));
+    Global("string MyLook()", asFUNCTION(GhostsMyLook));
+    Global("int LiveBall(const string &in look, const string &in name, bool realSkin = true, bool collide = false)", asFUNCTION(GhostsLiveBall));
+    Global("bool MoveLiveBall(int id, double x, double y, double z, double vx, double vy, double vz)", asFUNCTION(GhostsMoveLiveBall));
 }
 
 void RegisterRuns() {

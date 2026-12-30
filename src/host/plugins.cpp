@@ -1,5 +1,6 @@
 #include "draw.hpp"
 #include "postprocess.hpp"
+#include "sky.hpp"
 #include "hud.hpp"
 #include "plugins.hpp"
 
@@ -221,6 +222,7 @@ void UndoStopped() {
         screen::RemoveOwner(index);
         replay::RemoveOwner(index);     // its ghosts (the race's own ghost session again)
         race::RemoveOwner(index);
+        sky::RemoveOwner(index);
     }
 }
 
@@ -564,6 +566,7 @@ void Release(size_t i) {
     editor::CloseStepOf(static_cast<int>(i));
     tracks::RemoveOwner(static_cast<int>(i));
     race::RemoveOwner(static_cast<int>(i));
+    sky::RemoveOwner(static_cast<int>(i));
     createpage::RemoveOwner(static_cast<int>(i));
     together::PluginStopped(static_cast<int>(i));
     together::PluginMessagesStopped(p.id);
