@@ -61,7 +61,7 @@ struct GhostGroup {
     std::vector<GroupGhost> ghosts;
 };
 GhostGroup gGroup;
-// The race's own ghost a plugin's ghosts replaced, as the kept run closest to it in length. Kept after it's put back:
+// The race's own ghost a plugin's ghosts replaced, as the recorded run closest to it in length. Kept after it's put back:
 // the game parses it over the next frames, and until then its length can't be read again.
 struct OwnGhost {
     std::string id, replay;
@@ -69,7 +69,7 @@ struct OwnGhost {
     int visibility = 0, generation = -1;
 };
 OwnGhost gOwn;
-// The own ghost is often the attempt the player just restarted, which isn't in the save. The game's clock for it and
+// The own ghost is often an attempt the player restarted (the longest one), which isn't in the save. The game's clock for it and
 // the host's for the kept run stop up to a frame or two apart.
 constexpr double kSameRun = 0.01, kNearRun = 0.1;
 std::map<int, std::string> gGroupErrors;
@@ -639,7 +639,7 @@ bool PrepareGhosts(int owner, const std::vector<std::string>& names, const std::
     }
 
     // OpenAsLocal replaces the race's session. Preserve an in-memory own ghost that may not have reached the save
-    // yet (the attempt that just ended): the kept run of this track closest to it in length. Saved personal bests are
+    // yet (an attempt that was restarted): the recorded run of this track closest to it in length. Saved personal bests are
     // otherwise reloaded normally. Our own ghosts still in the session, or the race's own put back a moment ago and
     // still loading: the one known from before stays.
     const uint64_t ownSteamId = steam::OwnSteamId();
@@ -656,13 +656,19 @@ bool PrepareGhosts(int owner, const std::vector<std::string>& names, const std::
             gOwn.off = off;
             nearest = i;
         }
-        if (nearest >= 0) {
-            gOwn.replay = runs::ReplayText(nearest);
-            gOwn.visibility = nativeghost::Override(own);
-        }
+        if (nearest >= 0) gOwn.replay = runs::ReplayText(nearest);
+        // The game keeps the longest attempt, which may have been too short a way for the kept runs, or pushed out.
+        if (ownDuration > 0)
+            for (const runs::Attempt& a : runs::LongestAttempts()) {
+                const double off = std::fabs(a.time - ownDuration);
+                if (off >= gOwn.off) continue;
+                gOwn.off = off;
+                gOwn.replay = a.replay;
+            }
+        if (!gOwn.replay.empty()) gOwn.visibility = nativeghost::Override(own);
         if (ownDuration > 0)
             hostlog::Info("multi-ghost replay: the race's own ghost is " + std::to_string(ownDuration) + " s, " +
-                          (nearest < 0 ? std::string("no kept run is close") : "the closest kept run is " + std::to_string(gOwn.off) + " s off"));
+                          (gOwn.replay.empty() ? std::string("no recorded run is close") : "the closest recorded run is " + std::to_string(gOwn.off) + " s off"));
     }
 
     if (gGroup.prepared) ClearGroup(true);

@@ -34,6 +34,7 @@ struct Rot {
 constexpr uint8_t kNoBone[8] = {};
 constexpr double kSampleEvery = 0.1;    // the game's own replays: about ten samples a second
 constexpr double kShortest = 1.0;       // shorter runs (a restart straight after the start) aren't kept
+constexpr size_t kLongest = 8;          // the longest attempts of a visit held in memory (see LongestAttempts)
 constexpr double kLeastDistance = 300;   // cm: a run whose ball never got this far from where it started isn't kept
 
 struct Saved {
@@ -54,10 +55,14 @@ struct Sample {
 };
 bool gRecording = false;
 int gRunId = -1, gEndedRunId = -1;
+int gGeneration = -1;                    // game::Generation() where the run being recorded started
 double gNoPawnSince = -1;                // game seconds since the run lost its pawn (a finish on its way), or -1
 double gLastSample = -1, gNow = 0;
 std::string gKey, gName;
 std::vector<Sample> gSamples;
+
+std::vector<Attempt> gLongest;           // longest first; of the map open as gLongestGeneration
+int gLongestGeneration = -1;
 
 std::map<std::string, ghostdata::Replay> gReplays;     // file -> read once
 
@@ -295,6 +300,7 @@ std::string RunJson(double time) {
 void Begin(int runId) {
     gRecording = true;
     gRunId = runId;
+    gGeneration = game::Generation();
     gLastSample = -1;
     gSamples.clear();
     gKey = race::CurrentTrack().key;
@@ -314,6 +320,18 @@ void End(bool finished) {
         const double dx = s.at.x - gSamples.front().at.x, dy = s.at.y - gSamples.front().at.y, dz = s.at.z - gSamples.front().at.z;
         furthest = std::max(furthest, std::sqrt(dx * dx + dy * dy + dz * dz));
     }
+    std::string text;
+    if (!finished && furthest > 1) {
+        // Before the distance check and the pruning below: the game may keep an attempt neither of them would.
+        if (gLongestGeneration != gGeneration) gLongest.clear();
+        gLongestGeneration = gGeneration;
+        if (gLongest.size() < kLongest || time > gLongest.back().time) {
+            text = RunJson(time);
+            const auto after = std::find_if(gLongest.begin(), gLongest.end(), [&](const Attempt& a) { return a.time < time; });
+            gLongest.insert(after, Attempt{time, text});
+            if (gLongest.size() > kLongest) gLongest.pop_back();
+        }
+    }
     if (!finished && furthest < kLeastDistance) {
         hostlog::Info("runs: not keeping a run of " + gName + " that never left the start");
         return;
@@ -324,7 +342,7 @@ void End(bool finished) {
     const long long ended = static_cast<long long>(std::time(nullptr));
     char name[64];
     std::snprintf(name, sizeof name, "run_%lld_%d.json", ended, static_cast<int>(GetTickCount() % 100000));
-    if (!WriteFile(Dir() + L"\\" + eng::Widen(name), RunJson(time))) {
+    if (!WriteFile(Dir() + L"\\" + eng::Widen(name), text.empty() ? RunJson(time) : text)) {
         hostlog::Warn("runs: couldn't save a run");
         return;
     }
@@ -396,10 +414,14 @@ void Frame() {
         }
     }
     if (!gRecording && on && controller && race::Active() && !race::Complete() && !race::Practice() && id >= 0 &&
-        id != gEndedRunId) {
+        (id != gEndedRunId || game::Generation() != gGeneration)) {     // run ids start over on every map load
         gNow = std::max(0.0, RaceClock(controller));
         Begin(id);
     }
+}
+
+std::vector<Attempt> LongestAttempts() {
+    return gLongestGeneration == game::Generation() ? gLongest : std::vector<Attempt>{};
 }
 
 void SetKeep(int count) {
