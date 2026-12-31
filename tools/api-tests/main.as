@@ -2945,6 +2945,64 @@ void RegisterRace()
         }
         return WAIT;
     }, 30);
+    // On the workshop test map, never finished: the unranked mark covers a restart and ends when the map is opened again.
+    Add("localstart", "Race::StartUnranked", "Race::StartUnranked,Race::IsUnranked", function() {
+        if (step == 0)
+        {
+            if (level.findFirst("workshop:") != 0)
+                return "SKIP: the phase was not pointed at the workshop test map";
+            if (Race::OnTrack() && !OnLevel() || Tracks::OpenState() == "opening" || Race::Phase() != 0 || Elapsed() < 4)
+                return Elapsed() > 25 ? "the test map is not waiting on its pre-race screen: phase " + Race::Phase() : WAIT;
+            if (Race::IsUnranked())
+                return "Race::IsUnranked true before the start";
+            if (!Race::StartUnranked())
+                return "Race::StartUnranked refused the workshop map";
+            if (!Race::IsUnranked())
+                return "Race::IsUnranked false after the start";
+            step = 1;
+            t0 = Host::Time();
+            return WAIT;
+        }
+        if (step == 1)
+        {
+            if (!Race::IsActive() || Race::RunId() < 0)
+                return Elapsed() > 10 ? "Race::StartUnranked did not start a race: phase " + Race::Phase() : WAIT;
+            id1 = Race::RunId();
+            if (!Race::StartUnranked())
+                return "Race::StartUnranked false in its own running race";
+            Console::Run("call BP_MyPlayerController_C ManuallyRestartBall");
+            step = 2;
+            t0 = Host::Time();
+            return WAIT;
+        }
+        if (step == 2)
+        {
+            if (!Race::IsActive() || Race::RunId() < 0 || Race::RunId() == id1)
+                return Elapsed() > 10 ? "the unranked race did not restart: run " + Race::RunId() + " (was " + id1 + ")" : WAIT;
+            mark = Log::LineCount();
+            Console::Run("racerun");
+            step = 3;
+            t0 = Host::Time();
+            return WAIT;
+        }
+        if (step == 3)
+        {
+            string line = LogLineSince("upload guard ");
+            if (line == "")
+                return Elapsed() > 5 ? "no racerun report" : WAIT;
+            s1 = All(array<string> = {
+                Is(line.findFirst("upload guard refuses (an unranked race") >= 0, "the restarted attempt isn't kept off the leaderboard: " + line),
+                Is(Race::IsUnranked(), "Race::IsUnranked false after a restart")});
+            OpenLevel();
+            step = 4;
+            t0 = Host::Time();
+            return WAIT;
+        }
+        if (Elapsed() < 4 || !OnLevel() || Race::IsActive() || Tracks::OpenState() == "opening" || Race::Phase() != 0)
+            return Elapsed() > 25 ? "the test map did not open again" : WAIT;
+        pt = Host::Time();
+        return s1 != PASS ? s1 : Is(!Race::IsUnranked(), "Race::IsUnranked true after the map was opened again");
+    }, 90);
     Add("race", "Race restart", "Race::Restarts", function() {
         // A restart from the beginning, through the game's own ManuallyRestartBall (what R does before the first
         // checkpoint). Measured 2026-09-30: a Backspace posted to the window never reaches the game's restart (the

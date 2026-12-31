@@ -1365,6 +1365,19 @@ bool InstallSteamNow() {
 
 bool Complete() { return gOn && Status().rfind("on, complete", 0) == 0; }
 
+bool UploadsGuarded() {
+    if (gOn) return Complete();
+    bool seen = false, missing = gUnhookedRequests != 0;
+    AcquireSRWLockShared(&gInterfaceLock);
+    for (const auto& gi : gGameInterfaces) {
+        if (gi.version.rfind("STEAMUSERSTATS_INTERFACE_VERSION", 0) != 0) continue;
+        seen = true;
+        missing = missing || !gi.done || gi.missing != 0;
+    }
+    ReleaseSRWLockShared(&gInterfaceLock);
+    return seen && !missing;
+}
+
 std::string Status() {
     if (!gOn) return "off";
     int installed = 0;

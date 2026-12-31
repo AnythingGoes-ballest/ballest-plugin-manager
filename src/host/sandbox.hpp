@@ -36,6 +36,9 @@ void InstallEarly();            // from DllMain: reads the flag, hooks the impor
 bool InstallSteam();            // until true: hooks the Steam interfaces once they exist
 std::string Status();           // what is installed and what was blocked so far
 bool Complete();                // on, and every block verified in place in the game's own interfaces (Status says so)
+// Whether a run the host marked (race::RunTainted) is certain not to reach a Steam leaderboard: the upload guard is in
+// place in every leaderboard interface the game uses; in a test copy, the sandbox is complete.
+bool UploadsGuarded();
 // The copy's sound is muted in Windows (its own audio session), so plugins' sounds still play, only nobody hears
 // them; the volume mixer shows it muted. Called again once the game has started its audio.
 bool MuteAudio();

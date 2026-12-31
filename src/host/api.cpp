@@ -1203,6 +1203,10 @@ bool RaceStartLocal() {
     plugins::GameWork work;
     return race::StartLocal();
 }
+bool RaceStartUnranked() {
+    plugins::GameWork work;
+    return race::StartUnranked();
+}
 bool RaceHoldStart(bool hold) {
     plugins::GameWork work;
     return race::HoldStart(plugins::Current(), hold);
@@ -1272,6 +1276,8 @@ void RegisterRace() {
     Global("bool LoadBall(const string &in, bool momentum = true)", asFUNCTION(RaceLoadBall));
     Global("void StartPractice()", asFUNCTION(RaceStartPractice));
     Global("bool StartLocal()", asFUNCTION(RaceStartLocal));
+    Global("bool StartUnranked()", asFUNCTION(RaceStartUnranked));
+    Global("bool IsUnranked()", asFUNCTION(race::Unranked));
     Global("int Phase()", asFUNCTION(race::RunPhase));
     Global("bool IsCountingDown()", asFUNCTION(race::CountingDown));
     Global("bool HoldStart(bool hold)", asFUNCTION(RaceHoldStart));

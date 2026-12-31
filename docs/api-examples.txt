@@ -1661,6 +1661,29 @@ plugin's responsibility. Requires host 0.37.0.
 if (everyoneReady && !Race::StartLocal())
     Log::Warn("the local race was not ready to start");
 
+== Race::StartUnranked
+Starts the race waiting on the pre-race screen, on any map: an official track, a workshop map or a local one. It makes
+the same request as the Play button, so the countdown, timer, checkpoints and finish are the game's own, and it works
+while `Race::HoldStart` hides the menu. For lobby races, where everyone has to start together.
+
+No attempt on that map goes to a Steam leaderboard until the map is opened again, restarts included, also if the plugin
+is turned off. Tell the player, so they don't race for a record there. The times still count for your plugin's own
+records (`Race::RunTainted` doesn't count it).
+
+Returns true when the race was started, or when the unranked race is already counting down or running. False in the
+editor, in a daily challenge, after a finish, when the player has started the race themself, and when the host can't
+keep the race off the leaderboards. Requires host 0.42.0.
+--
+if (everyoneReady && !Race::StartUnranked())
+    Log::Warn("the lobby race could not be started");
+
+== Race::IsUnranked
+Whether the map open now is in an unranked race (`Race::StartUnranked`). True until the map is opened again.
+Requires host 0.42.0.
+--
+if (Race::IsUnranked())
+    status.text = "Lobby race: times don't go to the leaderboard";
+
 == Race::Phase
 The run's phase from the game's own run state: 0 idle (on the pre-race screen), 1 countdown, 2 running, 3 finished or
 4 cancelled; -1 off a track. Requires host 0.41.0.
@@ -1676,9 +1699,9 @@ if (Race::IsCountingDown())
     Log::Info("starting...");
 
 == Race::HoldStart
-Hides (`true`) or shows (`false`) the pre-race Play menu, so the player can't start the race early; `Race::StartLocal`
-still starts it. It holds on every map, also after a map change, until the plugin lets go or stops: then the menu comes
-back if the race hasn't started. False off a track or in the editor. Requires host 0.41.0.
+Hides (`true`) or shows (`false`) the pre-race Play menu, so the player can't start the race early;
+`Race::StartLocal` and `Race::StartUnranked` still start it. It holds on every map, also after a map change, until the
+plugin lets go or stops: then the menu comes back if the race hasn't started. False off a track or in the editor. Requires host 0.41.0.
 --
 Race::HoldStart(true);        // keep the Play menu hidden while readying up
 // ...

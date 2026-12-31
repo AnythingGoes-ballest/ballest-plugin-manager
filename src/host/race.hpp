@@ -54,6 +54,11 @@ bool OwnUnpublishedMapHere(std::string* why);
 // Starts the current player's own unpublished local race through the game's native request. True also when that
 // attempt is already counting down or running, so repeated plugin requests never restart it. Refused everywhere else.
 bool StartLocal();
+// Starts the race waiting on the pre-race screen of any map, through the same native request, with every attempt on the
+// map kept off leaderboards until it's opened again (RunTainted). True also when that race is already going. Refused in
+// the editor, in a daily, when the player started a race themself, and when the upload guard isn't in place.
+bool StartUnranked();
+bool Unranked();                // the map open now is in an unranked race (StartUnranked)
 // Run phase from the game's run state: 0 idle (pre-race screen), 1 countdown, 2 running, 3 finished, 4 cancelled;
 // -1 off a track.
 int RunPhase();                 // (script: Race::Phase)

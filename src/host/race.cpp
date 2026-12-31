@@ -176,6 +176,11 @@ std::string gTaintWhy;
 int gPushedRun = -2;
 int gPushedGeneration = -1;
 std::set<int> gPushers;
+// A race a plugin started on a map with a leaderboard (StartUnranked): every attempt on that map counts for no
+// leaderboard, restarts included, until a race runs on a later map (not when the map is left: an upload may still be on
+// its way then). Kept apart from gTaintedRun, which the first attempt after Play clears.
+bool gUnranked = false;
+int gUnrankedGeneration = -1;
 int gTrackGeneration = -1;
 // The game leaves bRaceComplete set when a race is restarted after its finish (the restart key, ManuallyRestartBall,
 // a leaderboard row's ghost: measured on a local map, the next run reads active and complete with its own new run id,
@@ -979,6 +984,10 @@ void Frame() {
     // Measured on stasis (2026-10-31): Idle with attempt 0 before Play, Running with attempt 1 after it, a restart
     // (ManuallyRestartBall) the next attempt, still Running.
     gActive = run.phase == kRunning;
+    if (gUnranked && gActive && gUnrankedGeneration != game::Generation()) {
+        gUnranked = false;
+        hostlog::Info("race: ranked again (another map)");
+    }
     CountRespawns(controller, run);
     gComplete = run.phase == kFinished;
     if (!gTrackDone && game::Seconds() >= gNextTrackRead) {
@@ -1122,6 +1131,10 @@ bool OwnLocalMapFile(const std::string& path) {
 }  // namespace
 
 bool RunTainted(std::string* why) {
+    if (gUnranked) {
+        *why = "an unranked race, started by a plugin";
+        return true;
+    }
     // A map file of the player's own raced as a workshop map (Tracks::OpenLocal): it was never published, so it has
     // no leaderboard of its own, and its score must not reach one under some other name. Only a real file in the
     // player's maps folder: the key alone said "local" for the 2026-11-02 daily too, and every finish after the first
@@ -1275,6 +1288,19 @@ bool OwnUnpublishedMapHere(std::string* why) {
     return LocalUnpublishedMap(why);
 }
 
+namespace {
+// The game's own start request, as its Play button makes it, for the run waiting on the pre-race screen.
+bool RequestStart(Obj controller, const RunState& run) {
+    const eng::Prop revisionAt = eng::FindProp(gRunAt.structure, "CourseRevision");
+    int64_t revision = 0;
+    if (!revisionAt || revisionAt.size != sizeof revision) return false;
+    std::memcpy(&revision, run.state + revisionAt.offset, sizeof revision);
+    Obj playerState = eng::ReadObj(controller, "PlayerState");
+    Obj requests = playerState ? eng::Call(playerState, "GetRaceRequests").ReturnObj() : nullptr;
+    return requests && eng::Call(requests, "RequestStart", run.attempt, revision).ReturnBool();
+}
+}  // namespace
+
 bool StartLocal() {
     std::string why;
     if (!gOnTrack || editor::Open() || !LocalUnpublishedMap(&why)) return false;
@@ -1282,15 +1308,41 @@ bool StartLocal() {
     const RunState run = ReadRun(controller);
     if (!run.ok || !run.state) return false;
     if (run.phase == kCountdown || run.phase == kRunning) return true;
-    if (run.phase != kIdle) return false;
-    const eng::Prop revisionAt = eng::FindProp(gRunAt.structure, "CourseRevision");
-    int64_t revision = 0;
-    if (!revisionAt || revisionAt.size != sizeof revision) return false;
-    std::memcpy(&revision, run.state + revisionAt.offset, sizeof revision);
-    Obj playerState = eng::ReadObj(controller, "PlayerState");
-    Obj requests = playerState ? eng::Call(playerState, "GetRaceRequests").ReturnObj() : nullptr;
-    if (!requests || !eng::Call(requests, "RequestStart", run.attempt, revision).ReturnBool()) return false;
+    if (run.phase != kIdle || !RequestStart(controller, run)) return false;
     hostlog::Info("race: local unpublished attempt start requested");
+    return true;
+}
+
+bool Unranked() { return gOnTrack && gUnranked && gUnrankedGeneration == game::Generation(); }
+
+bool StartUnranked() {
+    if (!gOnTrack || editor::Open()) return false;
+    Obj controller = game::PlayerController();
+    const RunState run = ReadRun(controller);
+    if (!run.ok || !run.state) return false;
+    // A race the player started stays what it is: never turned unranked under them.
+    if (run.phase == kCountdown || run.phase == kRunning) return Unranked();
+    if (run.phase != kIdle) return false;
+    const char* refused = nullptr;
+    if (ReadGameIdentity(eng::Call(Library("GameplayStatics"), "GetGameInstance", controller).ReturnObj()).inDaily)
+        refused = "a daily challenge";
+    else if (!sandbox::UploadsGuarded())
+        refused = "the upload guard isn't in place, so the race could reach a leaderboard";
+    if (refused) {
+        hostlog::Warn(std::string("race: StartUnranked refused: ") + refused);
+        return false;
+    }
+    // Marked before the request, so no attempt ever runs unmarked.
+    const bool before = gUnranked;
+    const int generationBefore = gUnrankedGeneration;
+    gUnranked = true;
+    gUnrankedGeneration = game::Generation();
+    if (!RequestStart(controller, run)) {
+        gUnranked = before;
+        gUnrankedGeneration = generationBefore;
+        return false;
+    }
+    hostlog::Info("race: unranked race start requested: no attempt on this map goes to a leaderboard until it's opened again");
     return true;
 }
 
