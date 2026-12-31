@@ -44,6 +44,9 @@ struct Custom {
     double scale = 1;                               // hats and bfx: the size
     bool hasModel = false;                          // balls and hats: parts with depth or movement, built on the ball
     models::Model model;
+    int modelVersion = 0;                           // goes up when SetBallModel puts another model on it
+    std::string modelText;                          // what the model was read from (balls)
+    bool clear = false;                             // balls: the clear glass, no image
     // Extras: another kind of cosmetic in a slot of its own ("arms"), worn on the ball as well as its ball and hat. Its
     // asset is a PDA_Accessory_C, so its tile is the game's own and the page's handler takes it (as a hat, put back).
     std::string extra;
@@ -969,6 +972,7 @@ struct ModelOn {
     std::string id;
     models::Built built;
     std::string slot;
+    int version = 0;                                // the cosmetic's modelVersion it was built from
 };
 std::vector<ModelOn> gModels;
 
@@ -1002,12 +1006,12 @@ void WearModel(Obj component, const Custom* c, Obj ball, const std::string& slot
     ModelOn* on = nullptr;
     for (auto& m : gModels)
         if (eng::Get(m.component) == component && m.slot == slot) on = &m;
-    if (on && (on->id != c->id || !on->built.Alive())) {
+    if (on && (on->id != c->id || on->version != c->modelVersion || !on->built.Alive())) {
         RemoveModel(component, slot);
         on = nullptr;
     }
     if (!on) {
-        gModels.push_back({eng::MakeWeak(component), c->id, models::Build(c->model, component), slot});
+        gModels.push_back({eng::MakeWeak(component), c->id, models::Build(c->model, component), slot, c->modelVersion});
         on = &gModels.back();
         if (on->built.actors.empty()) return;
         hostlog::Info("cosmetics: built " + c->id + " on " + eng::PathOf(component));
@@ -1413,7 +1417,7 @@ void AnimateOnly(Obj actor, const Custom* ball, const Custom* hat) {
         Obj component = eng::Get(m.component);
         if (!component || eng::OuterOf(component) != actor || !m.built.Alive()) continue;
         for (const Custom* c : {ball, hat, m.slot.empty() ? nullptr : WornExtra(m.slot)})
-            if (c && c->hasModel && c->id == m.id) {
+            if (c && c->hasModel && c->id == m.id && c->modelVersion == m.version) {
                 models::Animate(c->model, m.built, actor, game::Seconds());
                 break;
             }
@@ -1462,7 +1466,7 @@ void Wear() {
         Obj fade = menu ? nullptr : FadeOf(actor);
         std::string look;
         if (fade && local) {
-            if (ball) look += "ball " + ball->id + ";";
+            if (ball) look += "ball " + ball->id + (ball->modelVersion ? " model " + std::to_string(ball->modelVersion) : "") + ";";
             if (hat) look += "hat " + hat->id + ";";
             if (gameSkin) look += "skin " + eng::PathOf(gameSkin) + ";";
             if (gameHat) look += "accessory " + eng::PathOf(gameHat) + ";";
@@ -1975,6 +1979,9 @@ Obj LoadAsset(const std::wstring& path) {
     return eng::Call(library, "LoadAsset_Blocking", reference).ReturnObj();
 }
 
+// A model that is the whole ball (a glass sphere around it, "ball hidden") would show the game's ball inside it.
+static float ClearOpacity(const Custom& c) { return c.hasModel && c.model.hideBall ? 0 : kClearBallOpacity; }
+
 bool AddBall(const std::string& id, const std::string& name, const std::wstring& image, const std::wstring& preview,
              const std::string& model) {
     if (!id.empty() && Exists(Kind::Ball, id)) return true;    // already added (its plugin was reloaded)
@@ -1985,6 +1992,8 @@ bool AddBall(const std::string& id, const std::string& name, const std::wstring&
     c.id = id;
     c.scale = 1;
     if (!ParseModel(&c, model)) return false;
+    c.modelText = model;
+    c.clear = image.empty();
     if (image.empty()) {                            // a clear ball
         Obj glass = LoadAsset(kGlassMaterial);
         Obj material = glass ? eng::Call(Library("KismetMaterialLibrary"), "CreateDynamicMaterialInstance", game::PlayerController(),
@@ -1997,8 +2006,7 @@ bool AddBall(const std::string& id, const std::string& name, const std::wstring&
         }
         KeepAlive(material);
         SetVector(material, "ColorGlass", 1, 1, 1, 1);
-        // A model that is the whole ball (a glass sphere around it, "ball hidden") would show the game's ball inside it.
-        SetScalar(material, "Opacity", c.hasModel && c.model.hideBall ? 0 : kClearBallOpacity);
+        SetScalar(material, "Opacity", ClearOpacity(c));
         Obj asset = Create(Kind::Ball, id, name, Texture(preview));
         if (!asset) return false;
         SetObject(asset, "SkinMaterial", material);
@@ -2026,6 +2034,32 @@ bool AddBall(const std::string& id, const std::string& name, const std::wstring&
     c.material = eng::MakeWeak(material);
     Added(std::move(c));
     return true;
+}
+
+bool SetBallModel(const std::string& id, const std::string& model) {
+    for (auto& c : gCustoms) {
+        if (c.kind != Kind::Ball || !c.extra.empty() || c.id != id || !eng::Get(c.asset)) continue;
+        if (c.modelText == model) return true;
+        Custom read;                                // read in full first: a bad model leaves the ball as it is
+        read.id = id;
+        if (!ParseModel(&read, model)) return false;
+        c.model = std::move(read.model);
+        c.hasModel = read.hasModel;
+        c.modelText = model;
+        ++c.modelVersion;                           // the balls wearing it build the new one at the next Wear
+        if (Obj material = c.clear ? eng::Get(c.material) : nullptr) SetScalar(material, "Opacity", ClearOpacity(c));
+        hostlog::Info("cosmetics: ball " + id + ": " + (c.hasModel ? "another model" : "no model"));
+        return true;
+    }
+    for (auto& r : gWaiting) {                      // added, but the game isn't ready to make it yet
+        if (r.kind != Kind::Ball || r.id != id) continue;
+        Custom read;
+        read.id = id;
+        if (!ParseModel(&read, model)) return false;
+        r.model = model;
+        return true;
+    }
+    return false;
 }
 
 bool AddHat(const std::string& id, const std::string& name, const std::string& meshPath, double scale,

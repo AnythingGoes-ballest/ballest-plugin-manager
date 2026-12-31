@@ -1733,6 +1733,63 @@ void RegisterCustomize()
         Console::Run("cosmode public");
         return Is(hat, "Cosmetics::Equipped(Hat) '" + Cosmetics::Equipped(Cosmetics::Hat) + "'");
     }, 20);
+    Add("customize", "Cosmetics::SetBallModel", "Cosmetics::SetBallModel", function() {
+        // One worn ball: another model, none, and the first again, each on the menu ball without a new tile.
+        string f = Plugins::Folder();
+        if (step == 0)
+        {
+            Console::Run("cosmode local");
+            wornBall = Cosmetics::Equipped(Cosmetics::Ball);
+            id1 = Cosmetics::Count(Cosmetics::Ball);
+            array<string> c = {Is(!Cosmetics::SetBallModel("no-such-ball", f + "shapes.txt"), "Cosmetics::SetBallModel of a missing ball answered true"),
+                               Is(!Cosmetics::SetBallModel("api-tests.model", f + "no-such-file.txt"), "Cosmetics::SetBallModel with a missing file answered true"),
+                               Is(!Cosmetics::SetBallModel("api-tests.model", f + "info.toml"), "Cosmetics::SetBallModel with a file that isn't a model answered true"),
+                               Is(!Cosmetics::SetBallModel("api-tests.model", "C:/Windows/win.ini"), "Cosmetics::SetBallModel with a file outside the plugins folder answered true"),
+                               Is(Cosmetics::Equip(Cosmetics::Ball, "api-tests.model"), "Cosmetics::Equip answered false")};
+            string r = All(c);
+            if (r != PASS)
+                return r;
+            step = 1;
+            return WAIT;
+        }
+        if (step == 1)
+        {
+            if (!LogSince("cosmetics: built api-tests.model on"))
+                return WAIT;                // the first model, still there after the refusals
+            mark = Log::LineCount();
+            if (!Cosmetics::SetBallModel("api-tests.model", f + "shapes.txt"))
+                return "Cosmetics::SetBallModel answered false";
+            step = 2;
+            return WAIT;
+        }
+        if (step == 2)
+        {
+            if (!LogSince("cosmetics: built api-tests.model on"))
+                return WAIT;
+            if (!Cosmetics::SetBallModel("api-tests.model", ""))
+                return "Cosmetics::SetBallModel with no model answered false";
+            step = 3;
+            t0 = Host::Time();
+            return WAIT;
+        }
+        if (step == 3)
+        {
+            if (Elapsed() < 0.5)
+                return WAIT;
+            mark = Log::LineCount();
+            if (!Cosmetics::SetBallModel("api-tests.model", f + "cube.obj"))
+                return "Cosmetics::SetBallModel back to the first model answered false";
+            step = 4;
+            return WAIT;
+        }
+        if (!LogSince("cosmetics: built api-tests.model on"))
+            return WAIT;
+        bool kept = Cosmetics::Equipped(Cosmetics::Ball) == "api-tests.model";
+        int balls = Cosmetics::Count(Cosmetics::Ball);
+        Cosmetics::Equip(Cosmetics::Ball, wornBall);
+        Console::Run("cosmode public");
+        return All({Is(kept, "the ball was taken off by Cosmetics::SetBallModel"), Is(balls == id1, "Cosmetics::Count(Ball) " + id1 + " -> " + balls)});
+    }, 20);
     Add("customize", "Cosmetics preview ball", "Cosmetics::PreviewBall", function() {
         double x, y, z, radius, facing;
         if (!Cosmetics::PreviewBall(x, y, z, radius, facing))

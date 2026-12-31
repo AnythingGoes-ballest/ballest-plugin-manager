@@ -2582,6 +2582,24 @@ Cosmetics::AddBall("my-balls.planet",       // id: "<plugin id>.<ball>"
                    f + "planet_tile.png",   // tile picture
                    f + "rings.txt");        // model: rings around it ("" for none)
 
+== Cosmetics::SetBallModel
+Puts another model on a ball your plugin has added: `SetBallModel(id, model)`. `model` is a file as for
+`Cosmetics::AddBall`, or `""` for none. For a ball with designs to choose from: the ball keeps its id, its one tile, its
+texture and its preview picture, and every ball wearing it (on the Customize page, the main menu and in a race) changes
+at once.
+
+The choice isn't saved: `Cosmetics::AddBall` gives the ball its first model again after a restart of the game, so save it
+and set it after adding the ball. Setting the model it already has does nothing. The file is read each time the model
+changes, so change it when the player picks one, not every frame.
+
+Returns false, logs why and leaves the ball as it was if your plugin hasn't added the ball or the model can't be read.
+Requires host 0.43.0.
+--
+string f = Plugins::Folder();
+Cosmetics::AddBall("my-balls.poke", "poke ball", "", f + "poke_tile.png", f + "poke.txt");
+string design = Storage::Get("design", "poke");       // "poke", "great" or "ultra", from the plugin's dropdown
+Cosmetics::SetBallModel("my-balls.poke", f + design + ".txt");
+
 == Cosmetics::AddHat
 Adds a hat. `AddHat(id, name, mesh, scale, preview, model)`:
 

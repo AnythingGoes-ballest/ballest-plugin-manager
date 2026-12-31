@@ -54,6 +54,9 @@ std::wstring Root();
 // the plugins folder; `model` is the model's file as the plugin gave it.
 void NoteBall(const std::string& id, const std::string& name, const std::wstring& image, const std::wstring& preview,
               const std::wstring& model);
+// The plugin the call comes from has added this cosmetic.
+bool AddedByCaller(const std::string& category, const std::string& id);
+void NoteModel(const std::string& category, const std::string& id, const std::wstring& model);     // the caller's: another model
 void NoteHat(const std::string& id, const std::string& name, const std::string& mesh, double scale, const std::wstring& preview,
              const std::wstring& model);
 void NoteBfx(const std::string& id, const std::string& name, const std::string& base, double scale, const std::wstring& preview,

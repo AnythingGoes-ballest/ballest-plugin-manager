@@ -465,6 +465,17 @@ void NoteBall(const std::string& id, const std::string& name, const std::wstring
     AddNote("ball", id, name, preview, model, !model.empty() ? model : !preview.empty() ? preview : image);
 }
 
+static Item* CallersItem(const std::string& category, const std::string& id) {
+    const std::string plugin = plugins::CallerId();
+    const auto it = std::find_if(gItems.begin(), gItems.end(),
+                                 [&](const Item& i) { return i.category == category && i.id == id && i.plugin == plugin; });
+    return it == gItems.end() ? nullptr : &*it;
+}
+bool AddedByCaller(const std::string& category, const std::string& id) { return CallersItem(category, id) != nullptr; }
+void NoteModel(const std::string& category, const std::string& id, const std::wstring& model) {
+    if (Item* item = CallersItem(category, id)) item->model = model;
+}
+
 void NoteHat(const std::string& id, const std::string& name, const std::string& /*mesh*/, double /*scale*/, const std::wstring& preview,
              const std::wstring& model) {
     AddNote("hat", id, name, preview, model, !model.empty() ? model : preview);

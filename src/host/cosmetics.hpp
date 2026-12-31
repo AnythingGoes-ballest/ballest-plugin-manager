@@ -38,6 +38,9 @@ enum class Kind { Ball = 0, Hat = 1, Bfx = 2 };     // the Customize page's tab 
 // on a hat it is built on the hat slot (the top of the ball), and the hat's mesh may then be "".
 bool AddBall(const std::string& id, const std::string& name, const std::wstring& image, const std::wstring& preview,
              const std::string& model = "");
+// Another model on a ball already added ("" for none), on every ball wearing it: its id, tile and image stay. False,
+// with the ball as it was, if there's no such ball or the model isn't valid.
+bool SetBallModel(const std::string& id, const std::string& model);
 bool AddHat(const std::string& id, const std::string& name, const std::string& meshPath, double scale,
             const std::wstring& preview, const std::string& model = "");     // scale: of the hat where the game puts hats
 // `system`, `sound`: another Niagara system and sound than the base explosion's (asset paths), "" for the base's.

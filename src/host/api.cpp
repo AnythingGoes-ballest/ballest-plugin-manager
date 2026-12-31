@@ -1518,6 +1518,18 @@ bool CosmeticsAddBall(const std::string& id, const std::string& name, const std:
     if (ok) packages::NoteBall(id, name, file, picture, ModelFile(model));
     return ok;
 }
+bool CosmeticsSetBallModel(const std::string& id, const std::string& model) {
+    std::string text, why;
+    if (!packages::AddedByCaller("ball", id)) why = "this plugin hasn't added that ball";
+    else if (!ModelText(model, &text)) why = "the model file can't be read, or isn't in this plugin's folder";
+    else if (!cosmetics::SetBallModel(id, text)) why = "the model isn't valid";
+    if (!why.empty()) {
+        hostlog::Write("warn", plugins::CurrentId(), "Cosmetics::SetBallModel: " + id + ": " + why);
+        return false;
+    }
+    packages::NoteModel("ball", id, ModelFile(model));
+    return true;
+}
 bool CosmeticsAddHat(const std::string& id, const std::string& name, const std::string& mesh, double scale,
                      const std::string& preview, const std::string& model) {
     bool ok = false;
@@ -1573,6 +1585,7 @@ void RegisterCosmetics() {
     Check(e->RegisterEnumValue("Kind", "Bfx", 2), "Bfx");
     Global("bool AddBall(const string &in, const string &in, const string &in, const string &in = \"\", const string &in = \"\")",
            asFUNCTION(CosmeticsAddBall));
+    Global("bool SetBallModel(const string &in, const string &in)", asFUNCTION(CosmeticsSetBallModel));
     Global("bool AddHat(const string &in, const string &in, const string &in, double, const string &in = \"\", const string &in = \"\")",
            asFUNCTION(CosmeticsAddHat));
     Global("bool AddBfx(const string &in, const string &in, const string &in, double, const string &in = \"\", const string &in = \"\", "
